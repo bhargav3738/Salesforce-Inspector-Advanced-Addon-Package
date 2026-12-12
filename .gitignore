@@ -14,4 +14,3 @@ venv/
 .sf/
 .vscode/
 .DS_Store
-addon/manifest.json

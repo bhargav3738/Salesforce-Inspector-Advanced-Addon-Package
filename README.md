@@ -112,13 +112,10 @@ All extension source lives in `addon/` as plain unbundled ES modules, HTML, CSS,
 
 ### Chrome / Edge
 
-1. Run `npm install` (optional, required for build scripts and ESLint) and ensure the Chrome MV3 manifest is active:
-   ```bash
-   npm run chrome-dev-build
-   ```
-   *(The committed `addon/manifest-chrome.json` is copied to `addon/manifest.json`.)*
+1. Download the repository ZIP from GitHub (or `git clone`) and extract it. (`addon/manifest.json` is included and preconfigured for Chrome MV3.)
 2. Open `chrome://extensions/` and enable **Developer mode**.
-3. Click **Load unpacked** and select the **`addon/`** folder.
+3. Click **Load unpacked** and select the **`addon/`** folder (do not select the outer repository root folder).
+   *(Optional: If developing and switching back from Firefox, run `npm run chrome-dev-build` to restore the Chrome manifest into `addon/manifest.json`.)*
 
 ### Firefox
 

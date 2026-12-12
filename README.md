@@ -1,204 +1,163 @@
-<img src="https://github.com/dufoli/Salesforce-Inspector-Advanced/blob/master/addon/icon128.png?raw=true" align="right">
+# Salesforce Inspector Advanced — Custom Addon Package
 
-# Salesforce Inspector Advanced
+Chrome and Firefox browser extension that adds a metadata and productivity layer on top of the standard Salesforce UI for admins, developers, and integrators.
 
-![GitHub release](https://img.shields.io/github/v/release/dufoli/Salesforce-Inspector-Advanced?sort=semver)
-[![Chrome Web Store Installs](https://img.shields.io/chrome-web-store/users/dbfimaflmomgldabcphgolbeoamjogji)](https://chromewebstore.google.com/detail/salesforce-inspector-adva/dbfimaflmomgldabcphgolbeoamjogji)
-[![Chrome Web Store Rating](https://img.shields.io/chrome-web-store/rating/dbfimaflmomgldabcphgolbeoamjogji)](https://chromewebstore.google.com/detail/salesforce-inspector-adva/dbfimaflmomgldabcphgolbeoamjogji)
-[![GitHub stars](https://img.shields.io/github/stars/dufoli/Salesforce-Inspector-Advanced?cacheSeconds=3600)](https://github.com/dufoli/Salesforce-Inspector-Advanced/stargazers/)
-[![GitHub contributors](https://img.shields.io/github/contributors/dufoli/Salesforce-Inspector-Advanced.svg)](https://github.com/dufoli/Salesforce-Inspector-Advanced/graphs/contributors/)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](http://makeapullrequest.com)
+This repository (`bhargav3738/Salesforce-Inspector-Advanced-Addon-Package`) is a customized fork of [Salesforce Inspector Advanced](https://github.com/dufoli/Salesforce-Inspector-Advanced) (by Olivier Dufour), which itself builds on [Salesforce Inspector Reloaded](https://github.com/tprouvot/Salesforce-Inspector-reloaded) and the original [Salesforce Inspector](https://github.com/sorenkrabbe/Chrome-Salesforce-inspector) by Søren Krabbe.
 
-Chrome and Firefox extension that adds a metadata layer on top of the standard Salesforce UI to improve the productivity and joy of Salesforce configuration, development, and integration work.
+---
 
-Salesforce Inspector Advanced is a fork of [Salesforce Inspector Reloaded](https://github.com/tprouvot/Salesforce-Inspector-reloaded), itself a fork of the original [Salesforce Inspector](https://github.com/sorenkrabbe/Chrome-Salesforce-inspector) by Søren Krabbe. It takes a different direction: replace the Developer Console for day-to-day work (real code editor, Apex runner, log profiler, SOSL), go further on data tools (export, import, inspect, transfer to sandbox) and add analysis tools for orgs and flows — while staying a manual, ad-hoc tool (see [Design Principles](#design-principles)).
+## Table of Contents
 
-## Demo
+- [Recent Fixes & Improvements in This Fork](#recent-fixes--improvements-in-this-fork)
+- [Features](#features)
+- [Security and Privacy](#security-and-privacy)
+- [Use with an External Client App](#use-with-an-external-client-app)
+- [Local Installation & Development](#local-installation--development)
+  - [Chrome / Edge](#chrome--edge)
+  - [Firefox](#firefox)
+  - [Reloading After Code Changes](#reloading-after-code-changes)
+  - [Unit Tests](#unit-tests)
+  - [Linting](#linting)
+- [Design Principles](#design-principles)
+- [About & License](#about--license)
 
-Click a preview to play the video.
+---
 
-| Data export, log viewer, org analyzer, streaming | Formula helper, metadata search |
-|---|---|
-| https://github.com/user-attachments/assets/30932339-339f-44e9-a7a1-0762e341d90f | https://github.com/user-attachments/assets/37de7826-3bd1-46fe-b87d-ab614c281ac0 |
+## Recent Fixes & Improvements in This Fork
 
-- [Salesforce Inspector Advanced](#salesforce-inspector-advanced)
-  - [Demo](#demo)
-  - [Features](#features)
-  - [Documentation](#documentation)
-  - [Roadmap](#roadmap)
-  - [Security and Privacy](#security-and-privacy)
-  - [Use Salesforce Inspector with an External Client App](#use-salesforce-inspector-with-an-external-client-app)
-  - [Installation](#installation)
-  - [Troubleshooting](#troubleshooting)
-  - [Contributions](#contributions)
-  - [Development](#development)
-    - [Chrome](#chrome)
-    - [Firefox](#firefox)
-    - [Unit tests](#unit-tests)
-    - [Linting](#linting)
-  - [Design Principles](#design-principles)
-  - [About](#about)
-  - [License](#license)
+All user-facing updates are also tracked in [CHANGES.md](./CHANGES.md).
+
+### 1. Data Export — Saved Queries, Favorites & History (`addon/data-export.js`, `addon/history-box.js`, `addon/data-export.css`)
+- **Fixed saved queries overwritten or disappearing**:
+  - Saved queries in `Favorite` are no longer overwritten by matching entries in `queryTemplates`, and saving multiple queries with the same SQL under different labels or API types (`query` / `tooling` / `bulk`) no longer overwrites earlier entries.
+  - Unnamed saved queries containing colons (e.g., ISO timestamps like `2026-01-01T00:00:00Z`, GraphQL syntax, or comments) are no longer split and truncated at the first `:`; legacy `label:query` parsing now only applies when `name` is absent and the query matches `/:\s*(select|find)[\S\s]*$/i`.
+  - Saved queries now show brief `"Saved ✓"` button feedback, guard against empty saves, restore `apiType` (including `bulk`) from history on load, and wrap query controls cleanly on narrower viewports.
+- **Hardened `QueryHistory` and `HistoryBox` (`addon/history-box.js`)**:
+  - Fixed `QueryHistory` constructor ordering so `compare` and `sorter` are assigned before `_get()` runs the initial sort.
+  - Filtered out `null` and non-object `localStorage` entries safely, and preserved explicit tag deletions (instead of re-injecting the main object tag on every load).
+  - Synced `HistoryBox` suggestions via `componentWillReceiveProps`, fixed `onFocus()` sorting with active search terms, fixed `onKeyDown()` `ArrowDown` bounds and empty-list `Enter` handling, improved icon/button click detection (`closest("button, input")`), saved renames cleanly on `onRenameBlur()`, and assigned unique listbox IDs.
+  - Fixed `updateHistoryItem()` and `deleteHistoryItem()` to locate items reliably even after re-sorting or when `useToolingApi` is `undefined`.
+- **Added unit tests** in `addon/data-export-test.js` covering saved queries with colons, template overlap, multi-API/multi-label saves, rename/tag updates, and deletion.
+
+### 2. Popup — Users Tab Alias/Email Search, Pasted Whitespace & Record Detection (`addon/popup.js`, `addon/inspector.js`)
+- **Users tab search by Alias and Email**:
+  - Updated `AllDataBoxUsers.getMatches()` so the SOQL `WHERE` clause filters on `username`, `name`, `email`, and `alias` (matching the input placeholder `"Username, email, alias or name of user"`), and updated `resultRender()` to highlight alias matches and adjust the `"⚠ "` offset on inactive users.
+- **Ignore leading/trailing whitespace when pasting or typing**:
+  - Updated `AllDataSearch` to strip leading spaces on input (`trimStart()`) and trim pasted/dispatched queries (`trim()`) across **Users**, **Objects**, and **Shortcuts** without stripping spaces typed between words.
+- **Fixed intermittent `"No record to display"` on record pages**:
+  - Buffered `insextUpdateRecordId` messages arriving before `App` finishes mounting (`sfConn.getSession()` / sandbox detection) so the latest Salesforce URL is never dropped.
+  - Published `sobjectsList` progressively as `regularApi` / `toolingApi` responses arrive instead of blocking on all `EntityDefinition` Tooling queries, and retried failed background `sobjects` loads when reopening the popup.
+  - Replaced `await this.setState(...)` in `AllDataBoxSObject.updateSelection()` with React 15's `setState(..., callback)` so `loadRecordIdDetails()` always reads the updated selection.
+- **Eliminated Chrome Extension Errors spam**:
+  - Added `_isMounted` lifecycle guards in `AllDataBox`, `AllDataBoxUsers`, `AllDataBoxSObject`, `AllDataSearch`, and `Autocomplete` to prevent `setState()` warnings on unmounted components when switching tabs or closing the popup mid-request.
+  - Tracked `pagehide` / `beforeunload` in `addon/inspector.js` and passed `{logErrors: false}` on background `loadSobjects` / `RecentlyViewed` calls so tab navigation or closing no longer logs `xhr.status == 0` network/abort noise.
+
+### 3. Data Transfer — Duplicate Child Relationship Keys (`addon/data-transfer.js`)
+- Disambiguated child relationships sharing the same `relationshipName` (such as multiple `FinanceTransactions` lookup fields on an object) by including `relationship.field` in React `key`s, tree paths, caches, and selection checks, fixing React `flattenChildren` duplicate-key warnings and allowing each relationship to render and toggle independently.
+
+### 4. Apex Runner, Options & Background Service Worker (`addon/apex-runner.js`, `addon/options.js`, `addon/background.js`)
+- **Apex Runner**: Kept multiple saved scripts with different labels and templates distinct in `getHistory()`, switched `Script Label` to React `onChange`, and removed a duplicate clipboard write in `onCopyScript()`.
+- **Options**: Fixed a class-name operator-precedence bug and filtered invalid/`null` entries in `QueryTemplatesOption`.
+- **Background (`addon/background.js`)**: Guarded `sender.tab?.cookieStoreId` in `getSfHost` and `getSession` so calls from extension popups without a tab do not throw.
+
+---
 
 ## Features
 
-Highlights compared to Salesforce Inspector Reloaded. The full history is in [CHANGES.md](./CHANGES.md).
-
 **Data**
-
-- **Data Export**: SOQL, SOSL and GraphQL with a real editor (syntax highlighting, autocomplete of objects, fields, relationships, subqueries, polymorphic `TYPEOF` and picklist/record type values), query formatting, column sort and advanced filters, inline edit, Bulk API for large volumes, history and saved queries with tags, CSV download and rich copy to Excel/Jira/Word.
-- **Data Import**: Bulk API, hard delete, assignment rules, edit failed rows before retry, relationship columns skipped automatically.
-- **Data Transfer** *(new)*: copy records **with their related records** to a sandbox without writing SOQL — pick the related objects in a tree, lookups between copied records are remapped, insert order computed from lookups, upsert on external ID. Also available from Data Export ("Send to Sandbox") and from a record page.
-- **Inspect**: picklist value suggestions, roll-up summary and formula details, field usage analysis (percentage of records with a value per field).
+- **Data Export**: SOQL, SOSL, and GraphQL editor with syntax highlighting, autocomplete (objects, fields, relationships, subqueries, `TYPEOF`, picklist/record type values), query formatting, sorting/filtering, inline editing, Bulk API support, history & favorites with tags, CSV download, and rich copy.
+- **Data Import**: Bulk API and REST import, hard delete, assignment rules, inline editing of failed rows before retry, automatic skipping of relationship columns.
+- **Data Transfer**: Copy records with related child/parent records to a sandbox without writing SOQL, automatic insertion ordering, ID remapping, and external ID upsert.
+- **Inspect**: Field metadata, picklist values, roll-up summaries, formula definitions, and field usage analysis.
 
 **Development**
-
-- **Apex Runner**: anonymous Apex, batch and queueable execution, log polling, autocomplete of classes, methods and inline SOQL, AI-generated Apex.
-- **Log viewer & profiler**: flame chart (zoomable), profiler, Apex class view, resource view (SOQL, DML, callouts), search, run unit tests with code coverage.
-- **Formula Helper**: write formulas with autocomplete, client-side error checks and formatting.
-- **Streaming**: subscribe, monitor, publish and register Platform Events, PushTopics, Change Data Capture and Real-Time Event Monitoring events, with a timeline graph.
-- **API Explorer**: templates (Bulk, Chatter, Reports, Platform Event channels), history, saved requests.
+- **Apex Runner**: Anonymous Apex, batch/queueable tracking, log polling, autocomplete for Apex classes/methods/inline SOQL, and AI-assisted generation.
+- **Log Viewer & Profiler**: Zoomable flame chart, profiler, Apex class view, resource breakdown (SOQL, DML, callouts), search, and unit test execution with coverage.
+- **Formula Helper**: Syntax-highlighted formula editor with autocomplete, client-side validation checks, and formatting (standalone and inline on Setup formula/validation pages).
+- **Streaming**: Subscribe, monitor, publish, and register Platform Events, PushTopics, Change Data Capture, and Real-Time Event Monitoring events with timeline view.
+- **API Explorer**: REST and SOAP request builder with templates, history, and saved requests.
 
 **Analysis & Metadata**
-
-- **Org Analyzer**: detect bad practices and vulnerabilities (SOQL/DML in loops, hardcoded IDs, SOQL injection, sharing model, unused fields and classes, Workflow/Process Builder to migrate, inactive users, Connected App permissions, ...) with priorities and a link to the Setup page that fixes each issue.
-- **Flow Analyzer**: performance, best practice, security and maintainability rules on a flow, from Flow Builder; plus "where is it used", version details and cleanup of old versions.
-- **Metadata Retrieve**: search by type, name, folder, date or last modifier, "Recent changes" on source-tracked orgs, package.xml generation, translation download.
-- **Dependency viewer**: hierarchy of metadata dependencies.
+- **Org Analyzer**: Rule-based health/security/performance analysis with deep links to Setup.
+- **Flow Analyzer**: Flow best-practice, performance, and security checks from Flow Builder, version details, and old version cleanup.
+- **Metadata Retrieve**: Search by type, name, folder, date, or modifier; `Recent changes` on source-tracked orgs; `package.xml` and translation export.
+- **Dependency Viewer**: Interactive metadata dependency graph.
 
 **Everyday**
+- **Popup**: Quick search on Objects, Users, Shortcuts, and Org details; clone user, reset password, incognito login, LWC debug toggle, report-to-SOQL export.
+- **Org Launcher**: Quick org switcher toolbar popup with drag-and-drop ordering, custom favicons, and per-org settings.
+- **AI Assistant *(opt-in)***: Generate SOQL/Apex/Formulas and analyze flows with Agentforce, OpenAI, Mistral, or Anthropic.
 
-- **Popup**: quick search on objects, users and shortcuts with filters, clone user, reset password, login as user in incognito, enable LWC debug, export a list view or a report.
-- **AI assistant** *(opt-in)*: generate SOQL and Apex, describe flows, with Agentforce, OpenAI, Mistral or Anthropic.
-- **Options**: custom favicon per org, custom links, editor behavior, date/number formats.
-
-## Documentation
-
-> [!NOTE]
-> User guide for using the extension.
-
-[![view - Documentation](https://img.shields.io/badge/view-Documentation-blue?style=for-the-badge)](https://dufoli.github.io/Salesforce-Inspector-Advanced/ "Go to extension documentation")
-
-## Roadmap
-
-> [!IMPORTANT]
-> Roadmap is here: https://github.com/dufoli/Salesforce-Inspector-Advanced/milestones
-
-Feedback from the community drives it: open an [issue](https://github.com/dufoli/Salesforce-Inspector-Advanced/issues) for a bug or an idea.
+---
 
 ## Security and Privacy
 
-The Salesforce Inspector browser extension communicates directly between the user's web browser and the Salesforce servers. No data is persisted outside of Salesforce servers after the user leaves the Salesforce Inspector pages.
-The Inspector communicates via the official Salesforce webservice APIs on behalf of the currently logged in user. This means the Inspector will be capable of accessing nothing but the data and features the user has been granted access to in Salesforce.
+The extension communicates directly between your browser and Salesforce servers using official Salesforce APIs on behalf of the currently logged-in user. No Salesforce data is persisted externally. Browser `cookies` permission is used strictly to read Salesforce `sid` session cookies across Salesforce domains.
 
-All Salesforce API calls from the Inspector re-use the access token/session used by the browser to access Salesforce. To acquire this access token the Salesforce Inspector requires permission to read browser cookie information for Salesforce domains.
+**AI features are strictly opt-in.** No data is sent to third-party AI providers unless you explicitly configure an API key (OpenAI, Mistral, or Anthropic) in Options and trigger an AI action. Agentforce requests stay inside your Salesforce org.
 
-**AI features are opt-in.** No data is sent to a third party unless you configure an AI provider (OpenAI, Mistral or Anthropic) in the options and use an AI feature: the content needed for that request (prompt, query, flow or class metadata) is then sent to the chosen provider with your own API key. Agentforce requests stay in your Salesforce org.
+---
 
-To validate the accuracy of this description, inspect the source code, monitor the network traffic in your browser or take my word.
+## Use with an External Client App
 
-## Use Salesforce Inspector with an External Client App
+In orgs with **API Access Control** enabled, authenticate using OAuth 2.0 (PKCE) with an External Client App via the popup's lock icon or **Options → API**. See [docs/how-to.md](./docs/how-to.md) for setup details.
 
-The extension authenticates with OAuth 2.0 (web server flow with PKCE). In orgs where "API Access Control" is enabled, you must create an External Client App: follow the steps (a wizard helps you) described in the [how-to documentation](https://dufoli.github.io/Salesforce-Inspector-Advanced/how-to/#use-sf-inspector-with-an-external-client-app).
+---
 
-## Installation
+## Local Installation & Development
 
-- [Chrome Web Store](https://chromewebstore.google.com/detail/salesforce-inspector-adva/dbfimaflmomgldabcphgolbeoamjogji)
-- [Firefox Browser Add-ons](https://addons.mozilla.org/fr/firefox/addon/salesforce-inspector-advanced)
-- Edge: install the extension from the Chrome Web Store.
+All extension source lives in `addon/` as plain unbundled ES modules, HTML, CSS, and React (`react.js` / `react-dom.js`).
 
-To install from source, see [Development](#development).
+### Chrome / Edge
 
-## Troubleshooting
-
-- If Salesforce Inspector is not available after installation, the most likely issue is that your browser is not up to date. See [instructions for Google Chrome](https://productforums.google.com/forum/#!topic/chrome/YK1-o4KoSjc).
-- When you enable the My Domain feature in Salesforce, Salesforce Inspector may not work until you have restarted your browser (or until you have deleted the "sid" cookie for the old Salesforce domain by other means).
-- Something else? Use the "Report a bug" button in the popup, or open an [issue](https://github.com/dufoli/Salesforce-Inspector-Advanced/issues).
-
-## Contributions
-
-Contributions are welcome!
-
-- Create a branch from `master` and open your PR against `master`. `master` is tagged when a new version is published on the web stores.
-- Update [CHANGES.md](./CHANGES.md) with the improvement / bugfix you made.
-- If you add or change a user-facing feature, document it in the [how-to page](./docs/how-to.md).
-- Run `npm run eslint` before submitting (installing the ESLint extension in your editor helps).
-
-## Development
-
-1. Install Node.js with npm.
-2. Clone the repository and run `npm install`.
-3. Open `chrome://extensions/`.
-4. Enable `Developer mode`.
-5. Click `Load unpacked`.
-6. Select the **`addon`** subdirectory of this repository.
-
-### Chrome
-
-1. `npm run chrome-dev-build`
-2. Open `chrome://extensions/`.
-3. Enable `Developer mode`.
-4. Click `Load unpacked`.
-5. Select the `addon` subdirectory of this repository.
+1. Run `npm install` (optional, required for build scripts and ESLint) and ensure the Chrome MV3 manifest is active:
+   ```bash
+   npm run chrome-dev-build
+   ```
+   *(The committed `addon/manifest-chrome.json` is copied to `addon/manifest.json`.)*
+2. Open `chrome://extensions/` and enable **Developer mode**.
+3. Click **Load unpacked** and select the **`addon/`** folder.
 
 ### Firefox
 
-1. `npm run firefox-dev-build`
-2. In Firefox, open `about:debugging`.
-3. Click `Load Temporary Add-on…`.
-4. Select the file `addon/manifest.json`.
+1. Copy the Firefox MV2 manifest into `addon/manifest.json`:
+   ```bash
+   npm run firefox-dev-build
+   ```
+2. Open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** → select `addon/manifest.json`.
 
-### Unit tests
+### Reloading After Code Changes
 
-1. Set up an org (e.g. a Developer Edition) and apply the following customizations:
-   1. Everything described in metadata in `test/`. Push to org with `sf deploy metadata -d test/ -o [your-test-org-alias]` or legacy `sfdx force:source:deploy -p test/ -u [your-test-org-alias]`.
-   2. Make sure your user language is set to English.
-   3. Ensure _Allow users to relate a contact to multiple accounts_ is enabled (Setup → Account Settings).
-   4. Ensure the org has no _namespace prefix_ (Setup → Package Manager).
-   5. Assign Permission Set `SfInspector` to your user.
-2. Navigate to one of the extension pages and replace the file name with `test-framework.html`, for example `chrome-extension://example/test-framework.html?host=example.my.salesforce.com`.
-3. Wait until "Salesforce Inspector unit test finished successfully" is shown.
-4. If the test fails, open your browser's developer tools console to see error messages.
+- **Extension pages** (`data-export.js`, `history-box.js`, `popup.js`, `.html`/`.css`): Reload the unpacked extension via **Reload (↻)** on `chrome://extensions/` and refresh the open tab.
+- **Service worker / manifest / content scripts** (`background.js`, `manifest.json`, `button.js`, `inspect-inline.js`, `formula-inline.js`): Click **Reload (↻)** on `chrome://extensions/` **and** refresh any open Salesforce tabs (`F5`).
+
+### Unit Tests
+
+Browser unit tests run against a real non-production Salesforce org via `addon/test-framework.html`:
+
+1. Deploy `test/` metadata to a Developer/Sandbox org (`sf deploy metadata -d test/ -o <org-alias>`), set user language to English, enable *Allow users to relate a contact to multiple accounts*, ensure no namespace prefix, and assign the `SfInspector` permission set.
+2. Open any extension page and replace the filename with `test-framework.html` (e.g., `chrome-extension://<id>/test-framework.html?host=<org-domain>` or append `&test=dataExportTest`).
+3. Check the banner and DevTools Console for `"Salesforce Inspector unit test finished successfully"`.
 
 ### Linting
 
-1. `npm run eslint`
+```bash
+npm run eslint
+```
+
+---
 
 ## Design Principles
 
-(we don't live up to all of them. pull requests welcome)
+- Stay inactive until the user interacts with it — never alter Salesforce's own behavior simply by being installed.
+- Manual, ad-hoc productivity tool (not a background automation framework).
+- Efficiency and performance first; contextual autocomplete everywhere; always provide access to raw Salesforce API responses.
+- Support admins, standard users, person accounts, multi-currency, large data volumes, and slow networks conservatively.
 
-- Stay completely inactive until the user explicitly interacts with it. The tool has the potential to break Salesforce functionality when used, since we rely on monkey patching and internal APIs. We must ensure that you cannot break Salesforce just by having the tool installed or enabled. For example, we won't fix the setup search placeholder bug.
-- For manual ad-hoc tasks only. The tool is designed to help administrators and developers interact with Salesforce in the browser. It is after all a browser add-on. Enabling automation is a non-goal.
-- User experience is important. Features should be intuitive and discoverable, but efficiency is more important than discoverability. More advanced features should be hidden, and primary features should be central. Performance is key.
-- Automatically provide as much contextual information as possible, without overwhelming the user. Information that is presented automatically when needed is a lot more useful than information you need to explicitly request. For example, provide autocomplete for every input.
-- Provide easy access to the raw Salesforce API. Enhance the interaction in a way that does not break the core use case, if our enhancements fails. For example, ensure we can display the result of a data export even if we cannot parse the SOQL query.
-- It is fine to implement features that are already available in the core Salesforce UI, if we can make it easier, smarter or faster.
-- Ensure that it works for as many users as possible. (for system administrators, for standard users, with person accounts, with multi currency, with large data volumes, with professional edition, on a slow network etc.)
-- Be conservative about the number and complexity of Salesforce API requests we make, but don't sacrifice the other principles to do so.
-- Focus on system administrators, developers and integrators.
+---
 
-## About
+## About & License
 
-By Olivier Dufour, forked from [Thomas Prouvot](https://github.com/tprouvot/Salesforce-Inspector-reloaded) who forked from [Søren Krabbe and Jesper Kristensen](https://github.com/sorenkrabbe/Chrome-Salesforce-inspector).
-
-<!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
-<!-- prettier-ignore-start -->
-<!-- markdownlint-disable -->
-<table>
-  <tr>
-    <td align="center"><a href="https://github.com/dufoli"><img src="https://avatars0.githubusercontent.com/u/202057?v=4&s=100" width="100px;" alt=""/><br /><sub><b>Olivier Dufour</b></sub></a><br /><a href="https://github.com/dufoli/Salesforce-Inspector-Advanced/commits?author=dufoli" title="Code"><img src="https://i.stack.imgur.com/tskMh.png" alt="github"></a> <a href="https://www.linkedin.com/in/dufourolivier" title="Linkedin"><img src="https://i.stack.imgur.com/gVE0j.png" alt="linkedin"></a></td>
-    </td>
-    <td align="center"><a href="https://github.com/dufgui"><img src="https://avatars.githubusercontent.com/u/237211?v=4&s=100" width="100px;" alt=""/><br /><sub><b>Guillaume Dufour</b></sub></a><br /><a href="https://github.com/dufoli/Salesforce-Inspector-Advanced/commits?author=dufgui" title="Code"><img src="https://i.stack.imgur.com/tskMh.png" alt="github"></a> <a href="https://www.linkedin.com/in/gudufour" title="Linkedin"><img src="https://i.stack.imgur.com/gVE0j.png" alt="linkedin"></a></td>
-    </td>
-  </tr>
-</table>
-
-<!-- markdownlint-restore -->
-<!-- prettier-ignore-end -->
-
-<!-- ALL-CONTRIBUTORS-LIST:END -->
-
-## License
-
-[MIT](./LICENSE)
+- Upstream: [dufoli/Salesforce-Inspector-Advanced](https://github.com/dufoli/Salesforce-Inspector-Advanced) by Olivier Dufour & contributors.
+- Ancestors: [Salesforce Inspector Reloaded](https://github.com/tprouvot/Salesforce-Inspector-reloaded) (Thomas Prouvot) and [Salesforce Inspector](https://github.com/sorenkrabbe/Chrome-Salesforce-inspector) (Søren Krabbe & Jesper Kristensen).
+- License: [MIT](./LICENSE)

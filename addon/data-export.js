@@ -4,7 +4,7 @@ import {PageHeader} from "./page-header.js";
 /* global initButton */
 import {Enumerable, DescribeInfo, copyToClipboard, s, soqlString, tableToHtml, recordTableToArray} from "./data-load.js";
 import {csvParse} from "./csv-parse.js";
-import {QueryHistory, HistoryBox} from "./history-box.js";
+import {QueryHistory, HistoryBox, SAVED_QUERY_MAX} from "./history-box.js";
 import {Editor, EditHistory} from "./editor.js";
 import {ScrollTable, TableModel, RecordTable} from "./record-table.js";
 import {AIAssistant} from "./ai-assistant.js";
@@ -64,7 +64,7 @@ class Model {
     }
     this.queryHistory = new QueryHistory("insextQueryHistory", 100, compare, sort);
     this.selectedHistoryEntry = null;
-    this.savedHistory = new QueryHistory("insextSavedQueryHistory", 50, compare, sort);
+    this.savedHistory = new QueryHistory("insextSavedQueryHistory", SAVED_QUERY_MAX, compare, sort);
     //renaming or tagging a query in a previous version stored its display object, with the query in value and no query: repair these entries
     for (let history of [this.queryHistory, this.savedHistory]) {
       let list = history.list

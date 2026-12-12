@@ -6,6 +6,7 @@ import {DescribeInfo} from "./data-load.js";
 import {clearAllCache} from "./cache.js";
 import {storedHosts} from "./known-hosts.js";
 import {createZip, uint8ArrayToBase64} from "./zip-writer.js";
+import {SAVED_QUERY_STORAGE_KEY, QUERY_TEMPLATES_STORAGE_KEY, buildSavedQueriesBackup, parseSavedQueriesBackup, mergeSavedQueriesBackup} from "./history-box.js";
 
 function cleanInputValue(value) {
   return (value == undefined || value == null) ? "" : value;
@@ -16,6 +17,7 @@ class Model {
   constructor(sfHost, tab) {
     this.sfHost = sfHost;
     this.tab = tab;
+    this.backupRevision = 0;
     if (localStorage.getItem(sfHost + "_isSandbox") != "true") {
       //change background color for production
       document.body.classList.add("prod");
@@ -116,17 +118,39 @@ class OptionsTabSelector extends React.Component {
         tabTitle: "Tab3",
         title: "Data Export",
         content: [
-          {option: Option, props: {type: "text", title: "csv file separator", key: "csvSeparator", suggestions: [",", ";", "|", "`", "^", "\t"], default: ","}},
-          {option: Option, props: {type: "option", title: "csv file line ending", key: "csvLineEnding", values: ["LF", "CRLF"], default: "LF"}},
-          {option: Option, props: {type: "toggle", title: "Display Query Execution Time", key: "displayQueryPerformance", default: true}},
-          {option: Option, props: {type: "toggle", title: "Use SObject context on Data Export", key: "useSObjectContextOnDataImportLink", default: true}},
-          {option: Option, props: {type: "toggle", title: "Skip technical columns", key: "skipTechnicalColumns", default: true}},
-          {option: Option, props: {type: "toggle", title: "convert date to local timezone", key: "convertToLocalTime", default: true}},
-          {option: Option, props: {type: "text", title: "Date format", key: "dateFormat", suggestions: ["yyyy-MM-dd", "dd/MM/yyyy", "MM/dd/yyyy"]}},
-          {option: Option, props: {type: "text", title: "Date time format", key: "datetimeFormat", suggestions: ["yyyy-MM-ddTHH:mm:ss.SSS+FFff", "dd/MM/yyyy HH:mm:ss.SSS+FFff"]}},
-          {option: Option, props: {type: "option", title: "Decimal format", key: "decimalFormat", default: ".", values: [".", ","]}},
-          {option: QueryTemplatesOption, props: {title: "Query Templates", key: "queryTemplates", placeholder: "SELECT..."}},
-          {option: QueryTemplatesOption, props: {title: "Saved Query History", key: "insextSavedQueryHistory", node: "query", withName: true, defaultValue: "{\"useToolingApi\": false}", placeholder: "SELECT..."}}
+          {
+            option: SettingsGridSection,
+            props: {
+              key: "dataExportSettingsGrid",
+              columns: [
+                {
+                  title: "CSV & Formatting",
+                  subtitle: "Delimiters, line endings, and date or number output",
+                  items: [
+                    {option: Option, props: {type: "text", title: "CSV file separator", key: "csvSeparator", suggestions: [",", ";", "|", "`", "^", "\t"], default: ","}},
+                    {option: Option, props: {type: "option", title: "CSV file line ending", key: "csvLineEnding", values: ["LF", "CRLF"], default: "LF"}},
+                    {option: Option, props: {type: "text", title: "Date format", key: "dateFormat", placeholder: "e.g. yyyy-MM-dd", suggestions: ["yyyy-MM-dd", "dd/MM/yyyy", "MM/dd/yyyy"]}},
+                    {option: Option, props: {type: "text", title: "Date time format", key: "datetimeFormat", placeholder: "e.g. yyyy-MM-ddTHH:mm:ss.SSS+FFff", suggestions: ["yyyy-MM-ddTHH:mm:ss.SSS+FFff", "dd/MM/yyyy HH:mm:ss.SSS+FFff"]}},
+                    {option: Option, props: {type: "option", title: "Decimal format", key: "decimalFormat", default: ".", values: [".", ","]}}
+                  ]
+                },
+                {
+                  title: "Query Behavior",
+                  subtitle: "Editor metrics, SObject context, and column defaults",
+                  items: [
+                    {option: Option, props: {type: "toggle", title: "Display Query Execution Time", key: "displayQueryPerformance", default: true}},
+                    {option: Option, props: {type: "toggle", title: "Use SObject context on Data Export", key: "useSObjectContextOnDataImportLink", default: true}},
+                    {option: Option, props: {type: "toggle", title: "Skip technical columns", key: "skipTechnicalColumns", default: true}},
+                    {option: Option, props: {type: "toggle", title: "Convert date to local timezone", key: "convertToLocalTime", default: true}}
+                  ]
+                }
+              ]
+            }
+          },
+          {option: SectionHeader, props: {title: "Saved Queries & Templates"}},
+          {option: SavedQueriesBackupOption, props: {key: "savedQueriesBackupOption"}},
+          {option: QueryTemplatesOption, props: {title: "Query Templates", subtitle: "Reusable SOQL snippets shown in Data Export quick templates.", key: "queryTemplates", placeholder: "SELECT Id, Name FROM Account..."}},
+          {option: QueryTemplatesOption, props: {title: "Saved Query History", subtitle: "Named queries saved for quick recall across sessions.", key: "insextSavedQueryHistory", node: "query", withName: true, defaultValue: "{\"useToolingApi\": false}", placeholder: "SELECT Id FROM..."}}
         ]
       },
       {
@@ -188,11 +212,11 @@ class OptionsContainer extends React.Component {
   }
 
   getClass() {
-    return (this.props.selectedTabId === this.props.id ? "slds-show" : " slds-hide");
+    return (this.props.selectedTabId === this.props.id ? "slds-show" : "slds-hide") + " options-panel-body";
   }
 
   render() {
-    return h("div", {id: this.props.id, className: this.getClass(), role: "tabpanel"}, this.props.content.map((c, i) => h(c.option, {key: "option-" + i, storageKey: c.props?.key, ...c.props, model: this.model})));
+    return h("div", {id: this.props.id, className: this.getClass(), role: "tabpanel"}, this.props.content.map((c, i) => h(c.option, {key: "option-" + i, storageKey: c.props?.key, ...c.props, model: this.model, backupRevision: this.model.backupRevision})));
   }
 
 }
@@ -459,12 +483,11 @@ class Option extends React.Component {
     const id = this.key;
     let {activeSuggestion, filteredSuggestions, showSuggestions} = this.state;
     if (this.type == "toggle") {
-      return h("div", {className: "slds-grid slds-border_bottom slds-p-horizontal_small slds-p-vertical_xx-small"},
-        h("div", {className: "slds-col slds-size_4-of-12 text-align-middle"},
+      return h("div", {className: "options-row"},
+        h("div", {className: "options-row-label"},
           h("span", {}, this.title)
         ),
-        h("div", {className: "slds-col slds-size_7-of-12 slds-form-element slds-grid slds-grid_align-end slds-grid_vertical-align-center slds-gutters_small"}),
-        h("div", {dir: "rtl", className: "slds-form-element__control slds-col slds-size_1-of-12 slds-p-right_medium"},
+        h("div", {dir: "rtl", className: "options-row-control slds-form-element__control"},
           h("label", {className: "slds-checkbox_toggle slds-grid"},
             h("input", {type: "checkbox", required: true, id, "aria-describedby": id, className: "slds-input", checked: this.state[this.key], onChange: this.onChangeToggle}),
             h("span", {id, className: "slds-checkbox_faux_container center-label"},
@@ -476,13 +499,13 @@ class Option extends React.Component {
         )
       );
     } else if (this.type == "text" || this.type == "number") {
-      return h("div", {className: "slds-grid slds-border_bottom slds-p-horizontal_small slds-p-vertical_xx-small"},
-        h("div", {className: "slds-col slds-size_4-of-12 text-align-middle"},
+      return h("div", {className: "options-row"},
+        h("div", {className: "options-row-label"},
           h("span", {}, this.title)
         ),
-        h("div", {className: "slds-col slds-size_2-of-12 slds-form-element slds-grid slds-grid_align-end slds-grid_vertical-align-center slds-gutters_small"},
-          h("div", {className: "slds-form-element__control slds-col slds-size_6-of-12"},
-            h("input", {type: this.type, id: "restHeaderInput", className: "slds-input", placeholder: this.placeholder, value: cleanInputValue(this.state[this.key]), onChange: this.onChange, onFocus: this.onFocus, onBlur: this.onBlur, onKeyDown: this.onKeyDown}),
+        h("div", {className: "options-row-control"},
+          h("div", {className: "options-control-wrap"},
+            h("input", {type: this.type, id: this.key, className: "slds-input", placeholder: this.placeholder, value: cleanInputValue(this.state[this.key]), onChange: this.onChange, onFocus: this.onFocus, onBlur: this.onBlur, onKeyDown: this.onKeyDown}),
             (showSuggestions && filteredSuggestions.length)
               ? h("ul", {className: "suggestions"},
                 filteredSuggestions.map((suggestion, index) => {
@@ -497,13 +520,13 @@ class Option extends React.Component {
         )
       );
     } else if (this.type == "option") {
-      return h("div", {className: "slds-grid slds-border_bottom slds-p-horizontal_small slds-p-vertical_xx-small"},
-        h("div", {className: "slds-col slds-size_4-of-12 text-align-middle"},
+      return h("div", {className: "options-row"},
+        h("div", {className: "options-row-label"},
           h("span", {}, this.title)
         ),
-        h("div", {className: "slds-col slds-size_2-of-12 slds-form-element slds-grid slds-grid_align-end slds-grid_vertical-align-center slds-gutters_small"},
-          h("div", {className: "slds-form-element__control slds-col slds-size_6-of-12"},
-            h("select", {className: "slds-combobox__form-element slds-input combobox-container", name: "options", id: "options", value: cleanInputValue(this.state[this.key]), onChange: this.onChange},
+        h("div", {className: "options-row-control"},
+          h("div", {className: "options-control-wrap"},
+            h("select", {className: "slds-combobox__form-element slds-input combobox-container", name: this.key, id: this.key, value: cleanInputValue(this.state[this.key]), onChange: this.onChange},
               this.props.values ? this.props.values.map((o) => h("option", {key: o, value: o}, o)) : ""
             )
           )
@@ -1295,6 +1318,160 @@ class CustomLinkOption extends React.Component {
   }
 }
 
+class SavedQueriesBackupOption extends React.Component {
+
+  constructor(props) {
+    super(props);
+    this.model = props.model;
+    this.onDownloadBackup = this.onDownloadBackup.bind(this);
+    this.onUploadClick = this.onUploadClick.bind(this);
+    this.onFileChange = this.onFileChange.bind(this);
+    this.onReplaceToggle = this.onReplaceToggle.bind(this);
+    this.state = {
+      replaceExisting: false,
+      statusMessage: "",
+      isError: false
+    };
+  }
+
+  readJsonArray(key) {
+    let raw = localStorage.getItem(key);
+    if (!raw) {
+      return [];
+    }
+    try {
+      let parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (err) {
+      return [];
+    }
+  }
+
+  onDownloadBackup() {
+    let savedQueries = this.readJsonArray(SAVED_QUERY_STORAGE_KEY);
+    let queryTemplates = this.readJsonArray(QUERY_TEMPLATES_STORAGE_KEY);
+    let backup = buildSavedQueriesBackup({savedQueries, queryTemplates});
+    let dateStamp = new Date().toISOString().slice(0, 10);
+    let blob = new Blob([JSON.stringify(backup, null, 2)], {type: "application/json;charset=utf-8"});
+    let url = URL.createObjectURL(blob);
+    let link = document.createElement("a");
+    link.href = url;
+    link.download = `sfi-saved-queries-${dateStamp}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.setState({
+      statusMessage: `Downloaded ${backup.savedQueries.length} saved quer${backup.savedQueries.length === 1 ? "y" : "ies"}${backup.queryTemplates.length ? ` and ${backup.queryTemplates.length} template(s)` : ""}.`,
+      isError: false
+    });
+  }
+
+  onUploadClick() {
+    if (this.refs.backupFileInput) {
+      this.refs.backupFileInput.value = "";
+      this.refs.backupFileInput.click();
+    }
+  }
+
+  onReplaceToggle(e) {
+    this.setState({replaceExisting: e.target.checked});
+  }
+
+  async onFileChange(e) {
+    let file = e.target.files && e.target.files[0];
+    if (!file) {
+      return;
+    }
+    try {
+      let text = await file.text();
+      let parsed = parseSavedQueriesBackup(text);
+      let existingSaved = this.readJsonArray(SAVED_QUERY_STORAGE_KEY);
+      let existingTemplates = this.readJsonArray(QUERY_TEMPLATES_STORAGE_KEY);
+      let result = mergeSavedQueriesBackup(existingSaved, existingTemplates, parsed, {replace: this.state.replaceExisting});
+
+      localStorage.setItem(SAVED_QUERY_STORAGE_KEY, JSON.stringify(result.savedQueries));
+      if (parsed.hasTemplates || result.templatesAddedCount > 0) {
+        localStorage.setItem(QUERY_TEMPLATES_STORAGE_KEY, JSON.stringify(result.queryTemplates));
+      }
+      this.model.backupRevision++;
+      this.model.didUpdate();
+
+      let parts = [];
+      if (this.state.replaceExisting) {
+        parts.push(`Replaced with ${result.addedCount} saved quer${result.addedCount === 1 ? "y" : "ies"}`);
+      } else {
+        parts.push(`${result.addedCount} added`);
+        if (result.updatedCount) { parts.push(`${result.updatedCount} updated`); }
+        if (result.skippedExistingCount) { parts.push(`${result.skippedExistingCount} already present`); }
+      }
+      if (result.templatesAddedCount) { parts.push(`${result.templatesAddedCount} template(s)`); }
+      if (result.invalidCount) { parts.push(`${result.invalidCount} invalid skipped`); }
+      this.setState({
+        statusMessage: `Import complete: ${parts.join(", ")}.`,
+        isError: false
+      });
+    } catch (err) {
+      this.setState({
+        statusMessage: err && err.message ? err.message : "Failed to import saved queries.",
+        isError: true
+      });
+    }
+  }
+
+  render() {
+    let {replaceExisting, statusMessage, isError} = this.state;
+    let savedCount = this.readJsonArray(SAVED_QUERY_STORAGE_KEY).length;
+    let templateCount = this.readJsonArray(QUERY_TEMPLATES_STORAGE_KEY).length;
+    return h("div", {className: "options-backup-card"},
+      h("div", {className: "options-backup-layout"},
+        h("div", {className: "options-backup-info"},
+          h("div", {className: "slds-text-title_bold"},
+            "Backup & Restore Saved Queries",
+            h("span", {className: "options-count-pill"}, `${savedCount} saved · ${templateCount} templates`)
+          ),
+          h("div", {className: "slds-text-body_small slds-text-color_weak"}, "Download a .json backup before manually updating the extension, then re-upload here to restore.")
+        ),
+        h("div", {className: "options-backup-actions"},
+          h("label", {className: "options-checkbox-label", title: "When unchecked, imported queries are merged without deleting your current saved queries"},
+            h("input", {type: "checkbox", className: "slds-checkbox", checked: replaceExisting, onChange: this.onReplaceToggle}),
+            "Replace existing"
+          ),
+          h("button", {type: "button", onClick: this.onDownloadBackup, title: "Download saved queries and custom templates as JSON", className: "slds-button slds-button_neutral"}, "Download Queries (.json)"),
+          h("button", {type: "button", onClick: this.onUploadClick, title: "Upload a saved queries JSON backup", className: "slds-button slds-button_brand"}, "Upload Queries (.json)"),
+          h("input", {ref: "backupFileInput", type: "file", accept: ".json,application/json", style: {display: "none"}, onChange: this.onFileChange})
+        )
+      ),
+      statusMessage ? h("div", {className: "options-status-banner " + (isError ? "error" : "success")}, statusMessage) : null
+    );
+  }
+}
+
+class SectionHeader extends React.Component {
+  render() {
+    return h("div", {className: "options-section-title"}, this.props.title);
+  }
+}
+
+class SettingsGridSection extends React.Component {
+  render() {
+    let {columns = [], model, backupRevision} = this.props;
+    return h("div", {className: "options-settings-grid"},
+      columns.map((col, idx) =>
+        h("div", {key: "col-" + idx, className: "options-section-card"},
+          h("div", {className: "options-card-header"},
+            h("div", {className: "options-card-title"}, col.title),
+            col.subtitle ? h("div", {className: "options-card-subtitle"}, col.subtitle) : null
+          ),
+          h("div", {className: "options-card-body"},
+            col.items.map((item, j) =>
+              h(item.option, {key: "item-" + j, storageKey: item.props?.key, ...item.props, model, backupRevision})
+            )
+          )
+        )
+      )
+    );
+  }
+}
+
 class QueryTemplatesOption extends React.Component {
 
   constructor(props) {
@@ -1302,32 +1479,46 @@ class QueryTemplatesOption extends React.Component {
     this.key = props.storageKey;
     this.model = props.model;
     this.title = props.title;
+    this.subtitle = props.subtitle;
     this.withName = props.withName;
     this.node = props.node;
     this.defaultValue = props.defaultValue;
     this.placeholder = props.placeholder;
-    let val = localStorage.getItem(this.key);
-    if (val) {
-      try {
-        this.queryTemplates = JSON.parse(val);
-      } catch (err) {
-        //try old format which do not support comments
-        this.queryTemplates = val.split("//");
-      }
-    } else {
-      this.queryTemplates = [];
-    }
-    if (!Array.isArray(this.queryTemplates)) {
-      this.queryTemplates = [];
-    }
-    this.queryTemplates = this.queryTemplates.filter(l => l != null && (!this.node || typeof l == "object"));
+    this.lastBackupRevision = props.backupRevision || 0;
+    this.queryTemplates = this.readTemplatesFromStorage();
     this.addQueryTemplate = this.addQueryTemplate.bind(this);
     this.deleteQueryTemplate = this.deleteQueryTemplate.bind(this);
     this.onChangeQuery = this.onChangeQuery.bind(this);
     this.onChangeName = this.onChangeName.bind(this);
-    this.state = {query: "", queryTemplates: this.queryTemplates};
+    this.onChangeSearch = this.onChangeSearch.bind(this);
+    this.state = {query: "", search: "", queryTemplates: this.queryTemplates};
     if (this.withName) {
       this.state.name = "";
+    }
+  }
+  readTemplatesFromStorage() {
+    let val = localStorage.getItem(this.key);
+    let list;
+    if (val) {
+      try {
+        list = JSON.parse(val);
+      } catch (err) {
+        //try old format which do not support comments
+        list = val.split("//");
+      }
+    } else {
+      list = [];
+    }
+    if (!Array.isArray(list)) {
+      list = [];
+    }
+    return list.filter(l => l != null && (!this.node || typeof l == "object"));
+  }
+  componentWillReceiveProps(nextProps) {
+    if ((nextProps.backupRevision || 0) !== this.lastBackupRevision) {
+      this.lastBackupRevision = nextProps.backupRevision || 0;
+      this.queryTemplates = this.readTemplatesFromStorage();
+      this.setState({queryTemplates: this.queryTemplates});
     }
   }
   deleteQueryTemplate(i) {
@@ -1337,18 +1528,22 @@ class QueryTemplatesOption extends React.Component {
     this.model.didUpdate();
   }
   addQueryTemplate() {
+    let trimmedQuery = (this.state.query || "").trim();
+    if (!trimmedQuery) {
+      return;
+    }
     if (this.node) {
       let elt = {};
       if (this.defaultValue) {
         elt = JSON.parse(this.defaultValue);
       }
       if (this.withName) {
-        elt.name = this.state.name;
+        elt.name = (this.state.name || "").trim();
       }
-      elt[this.node] = this.state.query;
+      elt[this.node] = trimmedQuery;
       this.queryTemplates.push(elt);
     } else {
-      this.queryTemplates.push(this.state.query);
+      this.queryTemplates.push(trimmedQuery);
     }
 
     this.setState({query: "", name: "", queryTemplates: this.queryTemplates});
@@ -1362,35 +1557,83 @@ class QueryTemplatesOption extends React.Component {
   onChangeName(e) {
     this.setState({name: e.target.value});
   }
+  onChangeSearch(e) {
+    this.setState({search: e.target.value});
+  }
 
   render() {
-    return h("div", {},
-      h("div", {className: "slds-grid slds-p-horizontal_small slds-p-vertical_xx-small"},
-        h("div", {className: "slds-col slds-size_4-of-12 text-align-middle"},
-          h("span", {}, this.title)
-        )
-      ),
-      h("div", {className: "slds-grid slds-p-horizontal_small slds-p-vertical_xx-small"},
-        this.withName ? h("div", {className: "slds-form-element__control slds-col slds-size_3-of-12"},
-          h("input", {id: "templateQueryName", className: "slds-input", value: this.state.name, placeholder: "Name", onChange: this.onChangeName}),
-        ) : "",
-        h("div", {className: "slds-form-element__control " + (this.withName ? "slds-col slds-size_7-of-12" : "slds-col slds-size_10-of-12")},
-          h("textarea", {id: "templateQuery", className: "slds-input", value: this.state.query, placeholder: this.placeholder, onChange: this.onChangeQuery}),
-        ),
-        h("div", {className: "slds-form-element__control slds-col slds-col slds-size_2-of-12 text-align-middle"},
-          h("button", {onClick: this.addQueryTemplate, title: "Add", className: "slds-button slds-button_brand"}, "Add"),
-        )
-      ), this.state.queryTemplates.map((l, i) =>
-        h("div", {key: "link" + i, className: "slds-grid slds-p-horizontal_small slds-p-vertical_xx-small"},
-          h("div", {className: "slds-col slds-size_10-of-12 text-align-middle"},
-            h("span", {}, ((this.withName && l.name) ? l.name + ":" : "") + (this.node ? (l[this.node] || "") : l))
+    let searchTerm = (this.state.search || "").trim().toLowerCase();
+    let items = this.state.queryTemplates.map((item, index) => ({item, index}));
+    let filteredItems = searchTerm
+      ? items.filter(({item}) => {
+        let queryText = (this.node ? (item[this.node] || "") : String(item)).toLowerCase();
+        let nameText = (this.withName && item.name) ? item.name.toLowerCase() : "";
+        return queryText.includes(searchTerm) || nameText.includes(searchTerm);
+      })
+      : items;
+    let canAdd = Boolean((this.state.query || "").trim());
+
+    return h("div", {className: "query-templates-section"},
+      h("div", {className: "query-templates-header"},
+        h("div", {},
+          h("div", {className: "query-templates-title"},
+            this.title,
+            h("span", {className: "options-count-pill"}, this.state.queryTemplates.length)
           ),
-          h("div", {className: "slds-col slds-size_2-of-12 text-align-middle"},
-            h("button", {onClick: () => this.deleteQueryTemplate(i), title: "Delete", className: "slds-button slds-button_destructive"}, "Delete")
-          )
-        )
+          this.subtitle ? h("div", {className: "query-templates-subtitle"}, this.subtitle) : null
+        ),
+        h("input", {
+          type: "search",
+          className: "slds-input query-templates-search",
+          placeholder: "Filter " + this.title.toLowerCase() + "...",
+          value: this.state.search,
+          onChange: this.onChangeSearch
+        })
       ),
-      h("div", {className: "slds-border_bottom"})
+      h("div", {className: "query-composer"},
+        this.withName ? h("input", {
+          className: "slds-input query-composer-name",
+          value: this.state.name,
+          placeholder: "Name",
+          onChange: this.onChangeName
+        }) : null,
+        h("textarea", {
+          className: "slds-input query-composer-sql",
+          value: this.state.query,
+          placeholder: this.placeholder,
+          onChange: this.onChangeQuery
+        }),
+        h("button", {
+          type: "button",
+          disabled: !canAdd,
+          onClick: this.addQueryTemplate,
+          title: "Add",
+          className: "slds-button slds-button_brand query-composer-btn"
+        }, "Add")
+      ),
+      h("div", {className: "query-item-list"},
+        filteredItems.length === 0
+          ? h("div", {className: "query-empty-state"}, searchTerm ? "No matching entries found." : "No saved entries yet.")
+          : filteredItems.map(({item, index}) =>
+            h("div", {key: "link-" + index, className: "query-item-row"},
+              h("div", {className: "query-item-body"},
+                ((this.withName && item.name) || (this.node && item.useToolingApi))
+                  ? h("div", {className: "query-item-meta"},
+                    (this.withName && item.name) ? h("span", {className: "query-item-name"}, item.name) : null,
+                    (this.node && item.useToolingApi) ? h("span", {className: "query-item-badge"}, "Tooling API") : null
+                  )
+                  : null,
+                h("div", {className: "query-item-sql"}, this.node ? (item[this.node] || "") : item)
+              ),
+              h("button", {
+                type: "button",
+                onClick: () => this.deleteQueryTemplate(index),
+                title: "Delete",
+                className: "query-delete-btn"
+              }, "Delete")
+            )
+          )
+      )
     );
   }
 }
@@ -1409,7 +1652,7 @@ class App extends React.Component {
     let {model} = this.props;
     return h("div", {},
       h(PageHeader, {sfHost: model.sfHost, title: "Options", className: "slds-border_bottom", spinner: false}),
-      h("div", {className: "main-container slds-card slds-m-around_small"},
+      h("div", {className: "main-container slds-card"},
         h(OptionsTabSelector, {model}))
     );
   }

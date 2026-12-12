@@ -57,7 +57,9 @@ All user-facing updates are also tracked in [CHANGES.md](./CHANGES.md).
 
 ### 4. Apex Runner, Options & Background Service Worker (`addon/apex-runner.js`, `addon/options.js`, `addon/background.js`)
 - **Apex Runner**: Kept multiple saved scripts with different labels and templates distinct in `getHistory()`, switched `Script Label` to React `onChange`, and removed a duplicate clipboard write in `onCopyScript()`.
-- **Options**: Fixed a class-name operator-precedence bug and filtered invalid/`null` entries in `QueryTemplatesOption`.
+- **Options (`addon/options.js`)**:
+  - Added **Backup & Restore Saved Queries** under **Options → Data Export** with **Download Queries (.json)** and **Upload Queries (.json)** (smart merge by default with tag merging and legacy DevTools array support, plus optional **Replace existing** mode) and raised saved query capacity to 500 so saved queries survive manual extension updates across extension IDs.
+  - Fixed a class-name operator-precedence bug and filtered invalid/`null` entries in `QueryTemplatesOption`.
 - **Background (`addon/background.js`)**: Guarded `sender.tab?.cookieStoreId` in `getSfHost` and `getSession` so calls from extension popups without a tab do not throw.
 
 ---

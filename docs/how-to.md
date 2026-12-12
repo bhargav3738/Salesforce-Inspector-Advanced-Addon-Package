@@ -275,7 +275,14 @@ To create the "SF Inspector Advanced" external client app:
 
    ![Generate Token](screenshots/generateAccessToken.png)
 
-## Migrate saved queries from legacy extension to Salesforce Inspector Advanced
+## Backup, restore, or migrate saved queries
+
+In **Options → Data Export**, use **Backup & Restore Saved Queries** to export or import your saved queries and custom query templates:
+
+- Click **Download Queries (.json)** to save a portable backup (`sfi-saved-queries-YYYY-MM-DD.json`) before manually updating or moving to a different unpacked extension folder.
+- Click **Upload Queries (.json)** to restore a backup (or a raw `insextSavedQueryHistory` JSON array). By default, entries are merged with your existing saved queries and tags; check **Replace existing** to overwrite them instead.
+
+### Migrate saved queries from legacy extension via DevTools
 
 1. Open data export page on legacy extension
    ![Right click on data export and Inspect](assets/images/how-to/inspect-legacy.png)

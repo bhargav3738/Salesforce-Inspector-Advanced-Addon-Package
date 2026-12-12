@@ -1,4 +1,5 @@
 /* eslint-disable require-atomic-updates */
+import {buildSavedQueriesBackup, parseSavedQueriesBackup, mergeSavedQueriesBackup} from "./history-box.js";
 
 export async function dataExportTest(test) {
   console.log("TEST data-export");
@@ -622,6 +623,37 @@ export async function dataExportTest(test) {
   assertEquals(false, vm.getHistory().some(entry => entry.type === "saved" && entry.label === "Renamed Accounts"));
   vm.clearSavedHistory();
   assertEquals([], vm.savedHistory.list);
+
+  // Backup and restore saved queries (JSON backup + legacy array + smart merge)
+  let backupObj = buildSavedQueriesBackup({
+    savedQueries: [
+      {query: "SELECT Id FROM Account", name: "Accounts", useToolingApi: false, apiType: "query", tags: ["Account", "Core"]},
+      {query: "SELECT Id FROM ApexClass", name: "Classes", useToolingApi: true, apiType: "tooling", tags: ["ApexClass"]}
+    ],
+    queryTemplates: ["SELECT Id FROM Contact"]
+  });
+  let parsedBackup = parseSavedQueriesBackup(JSON.stringify(backupObj));
+  assertEquals(2, parsedBackup.savedQueries.length);
+  assertEquals(["SELECT Id FROM Contact"], parsedBackup.queryTemplates);
+
+  let merged = mergeSavedQueriesBackup(
+    [{query: "SELECT Id FROM Account", name: "Accounts", useToolingApi: false, apiType: "query", tags: ["Account"]}],
+    ["SELECT Id FROM Account"],
+    parsedBackup
+  );
+  assertEquals(1, merged.addedCount);
+  assertEquals(1, merged.updatedCount);
+  assertEquals(["Account", "Core"], merged.savedQueries.find(q => q.name === "Accounts").tags);
+  assertEquals(["SELECT Id FROM Account", "SELECT Id FROM Contact"], merged.queryTemplates);
+
+  // Legacy array format import
+  let parsedLegacy = parseSavedQueriesBackup(JSON.stringify([
+    {query: "SELECT Id FROM Lead LIMIT 10", useToolingApi: false},
+    null
+  ]));
+  assertEquals(1, parsedLegacy.savedQueries.length);
+  assertEquals(1, parsedLegacy.invalidCount);
+  assertEquals(["Lead"], parsedLegacy.savedQueries[0].tags);
 
   await anonApex(`
     delete [select Id from Inspector_Test__c];

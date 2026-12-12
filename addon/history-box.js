@@ -646,3 +646,157 @@ export class HistoryBox extends React.Component {
     );
   }
 }
+
+export const SAVED_QUERY_STORAGE_KEY = "insextSavedQueryHistory";
+export const QUERY_TEMPLATES_STORAGE_KEY = "queryTemplates";
+export const SAVED_QUERY_MAX = 500;
+
+export function normalizeSavedQueryEntry(entry) {
+  if (!entry || typeof entry != "object" || typeof entry.query != "string" || !entry.query.trim()) {
+    return null;
+  }
+  const useToolingApi = Boolean(entry.useToolingApi);
+  const apiType = entry.apiType || (useToolingApi ? "tooling" : "query");
+  const name = typeof entry.name == "string" ? entry.name.trim() : "";
+  let tags;
+  if (Array.isArray(entry.tags)) {
+    tags = [...new Set(entry.tags.filter(t => typeof t == "string" && t.trim()).map(t => t.trim()))];
+  } else {
+    const mainObject = extractMainObject(entry.query);
+    tags = mainObject ? [mainObject] : [];
+  }
+  const normalized = {
+    query: entry.query,
+    useToolingApi,
+    apiType,
+    tags
+  };
+  if (name) {
+    normalized.name = name;
+  }
+  return normalized;
+}
+
+export function buildSavedQueriesBackup({savedQueries = [], queryTemplates = []} = {}) {
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    savedQueries: (Array.isArray(savedQueries) ? savedQueries : []).map(normalizeSavedQueryEntry).filter(Boolean),
+    queryTemplates: (Array.isArray(queryTemplates) ? queryTemplates : []).filter(t => typeof t == "string" && t.trim())
+  };
+}
+
+export function parseSavedQueriesBackup(jsonText) {
+  let raw;
+  try {
+    raw = JSON.parse(jsonText);
+  } catch (err) {
+    throw new Error("Invalid JSON file: " + err.message);
+  }
+  let rawQueries;
+  let rawTemplates = [];
+  let hasTemplates = false;
+  if (Array.isArray(raw)) {
+    rawQueries = raw;
+  } else if (raw && typeof raw == "object" && Array.isArray(raw.savedQueries)) {
+    rawQueries = raw.savedQueries;
+    if (Array.isArray(raw.queryTemplates)) {
+      rawTemplates = raw.queryTemplates;
+      hasTemplates = true;
+    }
+  } else {
+    throw new Error("Unsupported backup format: expected a saved-queries JSON backup or an array of queries.");
+  }
+
+  let savedQueries = [];
+  let invalidCount = 0;
+  for (let entry of rawQueries) {
+    let normalized = normalizeSavedQueryEntry(entry);
+    if (normalized) {
+      savedQueries.push(normalized);
+    } else {
+      invalidCount++;
+    }
+  }
+  let queryTemplates = [...new Set(rawTemplates.filter(t => typeof t == "string" && t.trim()))];
+  return {savedQueries, queryTemplates, hasTemplates, invalidCount};
+}
+
+function savedQueryIdentity(entry) {
+  const apiType = entry.apiType || (entry.useToolingApi ? "tooling" : "query");
+  return entry.name ? `name:${entry.name}\0${apiType}` : `query:${entry.query}\0${apiType}`;
+}
+
+export function mergeSavedQueriesBackup(existingSaved = [], existingTemplates = [], parsed, {replace = false} = {}) {
+  const normalizedExisting = (Array.isArray(existingSaved) ? existingSaved : []).map(normalizeSavedQueryEntry).filter(Boolean);
+  const existingTmplList = (Array.isArray(existingTemplates) ? existingTemplates : []).filter(t => typeof t == "string" && t.trim());
+
+  if (replace) {
+    const replacedSaved = parsed.savedQueries.slice(0, SAVED_QUERY_MAX);
+    const replacedTemplates = parsed.hasTemplates ? parsed.queryTemplates : existingTmplList;
+    return {
+      savedQueries: replacedSaved,
+      queryTemplates: replacedTemplates,
+      addedCount: replacedSaved.length,
+      updatedCount: 0,
+      skippedExistingCount: 0,
+      templatesAddedCount: parsed.hasTemplates ? parsed.queryTemplates.length : 0,
+      invalidCount: parsed.invalidCount || 0
+    };
+  }
+
+  let merged = normalizedExisting.map(e => ({...e, tags: [...e.tags]}));
+  let byIdentity = new Map();
+  merged.forEach((entry, index) => byIdentity.set(savedQueryIdentity(entry), index));
+
+  let addedCount = 0;
+  let updatedCount = 0;
+  let skippedExistingCount = 0;
+
+  for (let incoming of parsed.savedQueries) {
+    let id = savedQueryIdentity(incoming);
+    let existingIndex = byIdentity.get(id);
+    if (existingIndex === undefined) {
+      if (merged.length < SAVED_QUERY_MAX) {
+        merged.push({...incoming, tags: [...incoming.tags]});
+        byIdentity.set(id, merged.length - 1);
+        addedCount++;
+      }
+      continue;
+    }
+    let current = merged[existingIndex];
+    let mergedTags = [...current.tags];
+    let changed = false;
+    for (let tag of incoming.tags) {
+      if (!mergedTags.includes(tag)) {
+        mergedTags.push(tag);
+        changed = true;
+      }
+    }
+    if (changed) {
+      current.tags = mergedTags;
+      updatedCount++;
+    } else {
+      skippedExistingCount++;
+    }
+  }
+
+  let mergedTemplates = [...existingTmplList];
+  let templatesAddedCount = 0;
+  for (let tmpl of parsed.queryTemplates) {
+    if (!mergedTemplates.includes(tmpl)) {
+      mergedTemplates.push(tmpl);
+      templatesAddedCount++;
+    }
+  }
+
+  return {
+    savedQueries: merged,
+    queryTemplates: mergedTemplates,
+    addedCount,
+    updatedCount,
+    skippedExistingCount,
+    templatesAddedCount,
+    invalidCount: parsed.invalidCount || 0
+  };
+}

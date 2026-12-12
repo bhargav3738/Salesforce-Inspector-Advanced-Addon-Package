@@ -1,0 +1,50 @@
+.class .autocomplete-icon {
+  -webkit-mask-image: url(images/relate.svg);
+  background-color: #04844B;
+}
+
+.namespace .autocomplete-icon {
+  -webkit-mask-image: url(images/textarea.svg);
+  background-color: #04844B;
+}
+.scrolltable-wrapper {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+}
+#confirm-background {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: rgba(0,0,0,0.8);
+  z-index: 99999;
+}
+#confirm-dialog {
+  width: 400px;
+  position: relative;
+  margin: 10% auto;
+  border-radius: 10px;
+  background: #fff;
+  padding: 20px;
+}
+.dialog-buttons {
+  text-align: center;
+}
+.ai-mention-wrapper {
+  position: relative;
+}
+.ai-mention-results {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  z-index: 1;
+  max-height: 200px;
+  overflow-y: auto;
+  background: #fff;
+  border: 1px solid #DDDBDA;
+  border-top: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+}

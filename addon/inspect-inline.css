@@ -1,0 +1,114 @@
+.salesforce-inspector-details.sticky {
+	background: linear-gradient(to right, #eee, #ddd);
+	border: solid 1px grey; 
+}
+.salesforce-inspector-details table {
+	text-align: left;
+	font-size: 0.9em;
+}
+.salesforce-inspector-details.inaccurate {
+	border: solid 3px blue; 	
+}
+.salesforce-inspector-details .salesforce-inspector-minor {
+	font-size: 0.7em;
+}
+.salesforce-inspector-details {
+	color: #333333;
+	z-index:1; 
+	background: linear-gradient(to right, #ddd, #ccc); 
+	position:absolute; 
+	border: solid 1px grey; 
+	width: 200px; 
+	padding-top: 10px; 
+	margin-top: 10px; 
+	border-radius: 10px; 
+	padding: 4px;
+	text-align: center;
+}
+.salesforce-inspector-details .name {
+	font-weight: bold;
+	font-size: 1.1em;
+	text-align: center;
+	line-height: 30px;
+}
+.insext-unchecked {
+	text-decoration: line-through;
+	color: gray;
+}
+.insext-formula {
+	text-align: left;
+	margin: .5em;
+	word-wrap: break-word;
+	white-space: pre-wrap;
+}
+
+/* Formula enhanced editor (formula-inline.js) */
+/* !important: Salesforce styles target generic elements around the textarea (e.g.
+   ".requiredInput label {margin-bottom: -.7em}" on validation rules) */
+.insext-formula-toggle {
+	display: flex !important;
+	width: fit-content;
+	align-items: center;
+	gap: 6px;
+	margin: 0 0 4px 0 !important;
+	vertical-align: baseline !important;
+	font-size: 12px;
+	color: #3e3e3c;
+	cursor: pointer;
+	user-select: none;
+}
+.insext-formula-toggle input {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	clip: rect(0 0 0 0);
+	overflow: hidden;
+}
+.insext-formula-toggle-faux {
+	position: relative;
+	display: inline-block;
+	width: 3rem;
+	height: 1.5rem;
+	border: 1px solid #c9c9c9;
+	border-radius: 15rem;
+	background: #c9c9c9;
+	transition: background-color .2s cubic-bezier(.75, 0, .08, 1);
+}
+.insext-formula-toggle-faux::after {
+	content: "";
+	position: absolute;
+	top: 1px;
+	left: 1px;
+	width: 1.25rem;
+	height: 1.25rem;
+	border-radius: 15rem;
+	background: #fff;
+	transition: transform .2s cubic-bezier(.75, 0, .08, 1);
+}
+.insext-formula-toggle:hover .insext-formula-toggle-faux {
+	background: #aeaeae;
+}
+.insext-formula-toggle input:checked + .insext-formula-toggle-faux {
+	background: #0176d3;
+	border-color: #0176d3;
+}
+.insext-formula-toggle input:checked + .insext-formula-toggle-faux::after {
+	transform: translateX(1.5rem);
+}
+.insext-formula-toggle input:focus-visible + .insext-formula-toggle-faux {
+	box-shadow: 0 0 3px #0176d3;
+}
+/* no max-width: 100%, the parent cell takes its width from the textarea we hide, so it would
+   collapse; the iframe width is set from the textarea / editor it replaces (formula-inline.js) */
+.insext-formula-frame {
+	display: block;
+	height: 260px; /* initial, then sized to the content by formula-inline.js */
+	border: 1px solid #c9c9c9;
+	border-radius: 3px;
+	background: #fff;
+}
+/* formula editor of another extension hidden by formula-inline.js */
+.insext-formula-hidden {
+	display: none !important;
+}

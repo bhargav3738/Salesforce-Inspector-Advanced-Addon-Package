@@ -1,0 +1,17 @@
+*.sublime-*
+*.xpi
+*.zip
+node_modules/
+temp/
+*.bak
+npm-debug.log
+target/
+.idea/
+yarn.lock
+.history/
+.sfdx/
+venv/
+.sf/
+.vscode/
+.DS_Store
+addon/manifest.json

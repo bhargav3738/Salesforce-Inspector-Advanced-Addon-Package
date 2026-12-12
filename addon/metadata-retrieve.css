@@ -1,0 +1,246 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 11px;
+  margin: 0;
+}
+.sf-link {
+  margin-right: 1em;
+  background-color: rgb(6, 28, 63);
+  border-radius: 3px;
+  line-height: 2em;
+  text-decoration: none;
+  display: inline-block;
+  padding: 2px;
+  color: white;
+  padding-right: 1em;
+}
+.sf-link svg {
+  width: 2em;
+  height: 2em;
+  display: block;
+  margin-left: 1px;
+  margin-right: 1em;
+  float: left;
+  background-color: #ef7ead;
+  border-radius: 2px;
+  fill: white;
+}
+.log-error {
+  color: red;
+  font-weight: bold;
+}
+.log-working {
+  color: purple;
+  font-weight: bold;
+}
+.object-bar {
+  position: fixed;
+  background-color: rgba(255, 255, 255, 0.9);
+  width: 100%;
+  padding: 8px;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  z-index: 1;
+  align-items: center;
+}
+.progress {
+  margin: 0 .3rem;
+  display: inline-block;
+  background-color: #f88;
+  padding: 8px 12px;
+  border-radius: 3px;
+}
+.progress-ready {
+  background-color: #bbb;
+}
+@keyframes working {
+  50% {
+    background-color: #ccf;
+  }
+}
+.progress-working {
+  background-color: #88f;
+  animation: working 1s cubic-bezier(.5, .4, .5, .6) infinite;
+}
+.progress-done {
+  background-color: #8f8;
+}
+.button {
+  margin: 0 .3rem;
+  display: inline-block;
+  border: 1px solid #ddd;
+  padding: 6px 10px;
+  border-radius: 3px;
+  font: unset;
+}
+.body {
+  padding: 4.3em 8px 8px;
+}
+.flex {
+  flex: 1;
+}
+label {
+  display: inline-block;
+  margin: 2px 5px;
+}
+h1 {
+  padding-top: 10px;
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+button,
+.button {
+  border: 1px solid #DDDBDA;
+  height: 32px;
+  display: inline-block;
+  text-decoration: none;
+  background-color: white;
+  padding: 0 16px;
+  color: #0070d2;
+  cursor: pointer;
+  outline: none;
+  position: relative;
+  line-height: 32px;
+  border-radius: 0.25rem;
+  margin-right: 10px;
+  white-space: nowrap;
+}
+button:hover,
+.button:hover {
+  background-color: #F4F6F9;
+  color: #005fb2;
+}
+button:disabled,
+input:disabled {
+  color: #dddbda;
+  cursor: default;
+}
+button:disabled:hover,
+input:disabled:hover {
+  background-color: #fff;
+  color: #dddbda;
+}
+.download-icon {
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-size: 1rem;
+  fill: #706E6B;
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+}
+.drag-drop-zone {
+  border: 2px dashed #dddbda;
+  border-radius: 0.25rem;
+  padding: 1.25rem;
+  text-align: center;
+  background-color: #fafaf9;
+  margin-bottom: 1rem;
+  transition: all 0.2s ease;
+}
+.drag-drop-zone.drag-over {
+  border-color: #0176d3;
+  background-color: #f0f8ff;
+}
+.file-input-hidden {
+  display: none;
+}
+.package-xml-tools {
+  border: 1px solid #dddbda;
+  border-radius: 0.25rem;
+  padding: 1rem;
+  margin-bottom: 1.25rem;
+  background-color: #fafaf9;
+}
+.filter-bar {
+  border: 1px solid #dddbda;
+  border-radius: 0.25rem;
+  padding: 1rem;
+  margin-bottom: 1.25rem;
+  background-color: #fafaf9;
+}
+/* Label/title, pills and control on a single line, wrapping when too narrow */
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.filter-row > .slds-form-element__label {
+  margin-bottom: 0;
+  flex: none;
+}
+/* Keeps the search input on the label's line: the pills wrap inside their own box instead */
+.filter-row_nowrap {
+  flex-wrap: nowrap;
+}
+.filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.filter-row .filter-pill {
+  margin: 0;
+}
+.filter-row-grow {
+  flex: 1 0 15rem;
+  min-width: 15rem;
+}
+/* The generic button rule above adds a right margin and rounded corners that split SLDS button groups apart */
+.slds-button-group button {
+  margin-right: 0;
+}
+.filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background-color: #fff;
+  border: 1px solid #c9c7c5;
+  border-radius: 15px;
+  padding: 2px 4px 2px 10px;
+  margin: 2px 4px 2px 0;
+  font-size: 0.8125rem;
+  line-height: 1.5rem;
+}
+/* Pill without remove button: symmetric padding */
+.filter-pill.filter-pill-static {
+  padding-right: 10px;
+}
+.filter-pill button {
+  border: none;
+  background: transparent;
+  height: 16px;
+  width: 16px;
+  min-width: 0;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #706e6b;
+  cursor: pointer;
+  padding: 0;
+  margin: 0;
+}
+.filter-pill button:hover {
+  color: #080707;
+  background-color: #ecebea;
+  border-radius: 50%;
+}
+.results-table-container {
+  max-height: 26rem;
+  overflow-y: auto;
+  border: 1px solid #dddbda;
+  border-radius: 0.25rem;
+  margin-bottom: 1rem;
+}
+.results-table-container thead th {
+  position: sticky;
+  top: 0;
+  background-color: #fff;
+  z-index: 1;
+}

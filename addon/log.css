@@ -1,0 +1,324 @@
+@font-face {
+    font-family:'Salesforce Sans';
+    src:url(fonts/SalesforceSans-Light.woff2);
+    font-weight:300
+  }
+  @font-face {
+    font-family:'Salesforce Sans';
+    src:url(fonts/SalesforceSans-LightItalic.woff2);
+    font-style:italic;
+    font-weight:300
+  }
+  @font-face {
+    font-family:'Salesforce Sans';
+    src:url(fonts/SalesforceSans-Regular.woff2);
+    font-weight:400
+  }
+  @font-face {
+    font-family:'Salesforce Sans';
+    src:url(fonts/SalesforceSans-Italic.woff2);
+    font-style:italic;
+    font-weight:400
+  }
+  @font-face {
+    font-family:'Salesforce Sans';
+    src:url(fonts/SalesforceSans-Bold.woff2);
+    font-weight:700
+  }
+  @font-face {
+    font-family:'Salesforce Sans';
+    src:url(fonts/SalesforceSans-BoldItalic.woff2);
+    font-style:italic;
+    font-weight:700
+  }
+  * {
+    box-sizing: border-box;
+    vertical-align: middle;
+  }
+  html {
+    height: 100%;
+  }
+  body {
+    font-family: "Salesforce Sans", Arial, sans-serif;
+    font-size: .875rem;
+    overflow: hidden;
+    margin: 0;
+    height: 100%;
+    display: flex;
+    background-color: #B0C4DF !important;
+    background-image: url(images/lightning_blue_background.png) !important;
+    background-repeat: no-repeat !important;
+    background-size: contain !important;
+    background-position: 0px 48px !important;
+  }
+  #root {
+    display: flex;
+    flex-grow: 1;
+    width: 100%;
+  }
+  [data-reactroot] {
+    display: flex;
+    flex-grow: 1;
+    flex-direction: column;
+    width: 100%;
+  }
+  [hidden] {
+    display: none !important;
+  }
+  
+  #user-info {
+    background: #f7f9fb;
+    min-height: 48px;
+    display: flex;
+    align-items: center;
+    padding: 0 12px;
+    flex-wrap: wrap;
+  }
+  
+  #user-info h1 {
+    padding: 0 6px 0 10px;
+  }
+  
+  #user-info span {
+    font-size: 1em;
+  }
+  .linkable {
+    color: #0b5cab;
+    cursor: pointer;
+  }
+  .sf-link {
+    background-color: rgb(6, 28, 63);
+    border-radius: 3px;
+    line-height: 1.8em;
+    text-decoration: none;
+    display: inline-block;
+    padding: 2px;
+    color: white;
+    padding-right: 1em;
+  }
+  
+  .sf-link svg {
+    width: 1.8em;
+    height: 1.8em;
+    display: block;
+    margin-left: 1px;
+    margin-right: 1em;
+    float: left;
+    background-color: #ef7ead;
+    border-radius: 2px;
+    fill: white;
+  }
+  
+  .flex-right {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+  }
+  .download-icon {
+    -webkit-mask-repeat: no-repeat;
+    -webkit-mask-size: 1rem;
+    fill: #706E6B;
+    display: inline-block;
+    width: 16px;
+    height: 16px;
+  }
+  
+  label {
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+  }
+  .prod {
+    background-color: #e0a4b5 !important;
+    background-image: url(images/lightning_red_background.png) !important;
+    background-repeat: no-repeat !important;
+    background-size: contain !important;
+    background-position: 0px 48px !important;
+  }
+
+  .area {
+    background-color: #F8F8F8;
+    padding: 8px 12px;
+    border-radius: 5px;
+    border: 1px solid #DDDBDA;
+    margin: 12px 12px 0 12px;
+    height: 90%;
+  }
+  .area-header {
+    display: flex;
+  }
+  .script-controls {
+    display: flex;
+  }
+  .script-controls div {
+    display: flex;
+    padding-left: 10px;
+    padding-right: 10px;
+    border-left: 1px solid #DDDBDA;
+  }
+  .script-controls label {
+    padding-right: 10px;
+  }
+  h1 {
+    font-size: 1rem;
+    display: inline;
+    color: #080707;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+  .line-numbers {
+    text-align: right;
+    padding: 8px 10px;
+    white-space: pre;
+    font-size: .875rem;
+    display: block;
+    color: #506882;
+    vertical-align: top;
+  }
+  .scrolltable-scrolled {
+    position: relative;
+  }
+  
+  .scrolltable-scrolled>div {
+    border-collapse: collapse;
+    position: absolute;
+  }
+  .editor {
+    overflow: auto;
+    flex: 1 1 0;
+    background-color: #fff;
+    border-top: 1px solid #DDDBDA;
+    /*display: flex;*/
+    border-radius: 0.25rem;
+    font-family: monospace;
+    color: black;
+    direction: ltr;
+    position: relative;
+  }
+  .editor div, .editor span {
+    vertical-align: top;
+  }
+  /*.scrolled {
+    display: flex;
+  }*/
+  #log-text {
+    display: block;
+    width: 100%;
+    resize: vertical;
+    word-wrap: normal;
+    font-size: .875rem;
+    padding: 8px 10px;
+    float: left;
+    clear: left; /*or display: inline-block; */
+    white-space: pre;
+    vertical-align: top;
+  }
+  #log-text span{
+    vertical-align: top;
+  }
+
+  .highlight {
+    background: khaki;
+    vertical-align: top;
+  }
+  .tree-icon {
+    align-self: center;
+    width: 0.75rem;
+    height: 0.75rem;
+    fill: blue;
+  }
+  /*thead th {
+    resize: horizontal;
+    overflow: hidden;
+    position: sticky;
+    top: 0;
+  }*/
+  
+.top-btn {
+  margin-left: auto;
+  text-decoration: none;
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: #919191;
+  display: flex;
+  align-items: center;
+}
+
+.top-btn:hover .icon {
+  background-color: #818181;
+}
+
+.top-btn .icon {
+  display: inline-block;
+  width: 1.4rem;
+  height: 1.4rem;
+  ;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-size: 1.4rem;
+  ;
+  -webkit-mask-position: center;
+  background-color: #919191;
+}
+
+#options-btn .icon {
+  -webkit-mask-image: url(images/settings.svg);
+}
+.flameChart {
+  flex: 1;
+  margin-left: 8px;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--secondary-color);
+}
+
+.editor-gutters,
+.editor-linenumber {
+  -moz-box-sizing: content-box;
+  box-sizing: content-box;
+}
+
+.editor-gutters {
+  border-right: 1px solid #ddd;
+  background-color: #f7f7f7;
+  white-space: nowrap;
+  position: absolute; left: 0; top: 0;
+  min-height: 100%;
+  z-index: 3;
+}
+.editor-linenumbers {
+  background-color: #eee;
+}
+.editor-linenumber {
+  padding: 0 3px 0 5px;
+  min-width: 20px;
+  text-align: right;
+  color: #999;
+  white-space: nowrap;
+}
+
+.editor-line {
+  padding: 0 4px;
+  /* Reset some styles that the rest of the page might have set */
+  -moz-border-radius: 0; -webkit-border-radius: 0; border-radius: 0;
+  border-width: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: inherit;
+  margin: 0;
+  white-space: pre;
+  word-wrap: normal;
+  line-height: inherit;
+  color: inherit;
+  z-index: 2;
+  position: relative;
+  overflow: visible;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-font-variant-ligatures: contextual;
+  font-variant-ligatures: contextual;
+  word-wrap: break-word;
+  white-space: pre-wrap;
+  word-break: normal;
+}
+
+.editor-line::selection, .editor-line > span::selection, .editor-line > span > span::selection { background: #d7d4f0; }
+.editor-line::-moz-selection, .editor-line > span::-moz-selection, .editor-line > span > span::-moz-selection { background: #d7d4f0; }

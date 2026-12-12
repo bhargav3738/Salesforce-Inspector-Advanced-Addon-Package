@@ -486,29 +486,29 @@ export class HistoryBox extends React.Component {
               )
             ),
             (showSuggestions && filteredSuggestions.length)
-              ? h("div", {id: this.listboxId, className: "slds-dropdown slds-dropdown_length-5 slds-dropdown_fluid", role: "listbox", "aria-label": "{{Placeholder for Dropdown Items}}", tabIndex: "0", "aria-busy": "false"},
+              ? h("div", {id: this.listboxId, className: "slds-dropdown history-dropdown", role: "listbox", "aria-label": "{{Placeholder for Dropdown Items}}", tabIndex: "0", "aria-busy": "false"},
                 h("ul", {className: "slds-listbox slds-listbox_vertical", role: "presentation"},
                   filteredSuggestions.map((suggestion, index) => {
-                    let SuggestionClass = "slds-listbox-item";
+                    let SuggestionClass = "slds-listbox-item history-item-row";
                     if (index === activeSuggestion) {
                       SuggestionClass += " history-suggestion-active";
                     }
                     const isExpanded = expandedQueries.has(index);
                     const isRenaming = renamingIndex === index;
-                    const hasName = suggestion.name || (suggestion.label && suggestion.label !== suggestion.value);
+                    const hasName = Boolean(suggestion.name || (suggestion.label && suggestion.label !== suggestion.value));
                     const queryValue = suggestion.value || suggestion.query || "";
-                    const displayName = suggestion.name || suggestion.label || queryValue.substring(0, 50);
+                    const displayName = suggestion.name || suggestion.label || queryValue.substring(0, 60);
                     const tags = suggestion.tags || [];
 
                     return h("li", {role: "presentation", className: SuggestionClass, key: "historySuggestion" + index, onMouseDown: (e) => this.onSuggestionClick(e, index)},
                       h("div", {id: "option" + index, className: "slds-media slds-listbox__option slds-listbox__option_plain slds-media_small", role: "option", "aria-selected": (index === activeSuggestion ? "true" : "false")},
-                        h("span", {className: "slds-media__body slds-align-middle", style: {width: "100%"}},
+                        h("span", {className: "slds-media__body slds-align-middle", style: {width: "100%", minWidth: 0}},
                           // Title/Name section
-                          h("div", {className: "slds-grid slds-grid_align-spread slds-m-bottom_xx-small"},
-                            h("div", {className: "slds-col", style: {flex: "1", minWidth: 0}},
+                          h("div", {className: "history-item-header"},
+                            h("div", {className: "history-item-title-wrap"},
                               isRenaming ? h("input", {
                                 type: "text",
-                                className: "slds-input slds-input_small",
+                                className: "slds-input slds-input_small history-rename-input",
                                 placeholder: "Name",
                                 value: renameValue,
                                 onChange: (e) => this.onRenameChange(e),
@@ -516,111 +516,96 @@ export class HistoryBox extends React.Component {
                                 onBlur: (e) => this.onRenameBlur(e, index),
                                 onClick: (e) => e.stopPropagation(),
                                 onMouseDown: (e) => e.stopPropagation(),
-                                style: {width: "100%"},
                                 autoFocus: true
                               })
                               : h("span", {
-                                className: "slds-truncate",
-                                title: displayName,
-                                style: {fontWeight: hasName ? "bold" : "normal"}
+                                className: "history-item-title slds-truncate" + (hasName ? " is-named" : ""),
+                                title: displayName
                               }, displayName)
                             ),
-                            h("div", {className: "slds-no-flex"},
-                              h("div", {className: "slds-button-group", style: {display: "flex", gap: "2px"}},
-                                hasName && this.props.onUpdate ? h("button", {
-                                  className: "slds-button slds-button_icon slds-button_icon-x-small",
-                                  title: "Rename",
-                                  onMouseDown: (e) => this.onRenameStart(e, index),
-                                  onClick: (e) => e.stopPropagation()
-                                },
-                                h("svg", {className: "slds-button__icon slds-button__icon_small", "aria-hidden": "true"},
-                                  h("use", {xlinkHref: "symbols.svg#edit"})
-                                )
-                                ) : null,
-                                queryValue ? h("button", {
-                                  className: "slds-button slds-button_icon slds-button_icon-x-small",
-                                  title: isExpanded ? "Collapse query" : "Expand query",
-                                  onMouseDown: (e) => this.onToggleExpand(e, index),
-                                  onClick: (e) => e.stopPropagation()
-                                },
-                                h("svg", {className: "slds-button__icon slds-button__icon_small", "aria-hidden": "true"},
-                                  h("use", {xlinkHref: isExpanded ? "symbols.svg#chevronup" : "symbols.svg#chevrondown"})
-                                )
-                                ) : null,
-                                this.props.onDelete ? h("button", {
-                                  className: "slds-button slds-button_icon slds-button_icon-x-small",
-                                  title: "Delete",
-                                  onMouseDown: (e) => this.onDeleteItem(e, index),
-                                  onClick: (e) => e.stopPropagation()
-                                },
-                                h("svg", {className: "slds-button__icon slds-button__icon_small", "aria-hidden": "true"},
-                                  h("use", {xlinkHref: "symbols.svg#delete"})
-                                )
-                                ) : null
+                            h("div", {className: "history-item-actions"},
+                              hasName && this.props.onUpdate ? h("button", {
+                                type: "button",
+                                className: "history-item-action-btn",
+                                title: "Rename",
+                                onMouseDown: (e) => this.onRenameStart(e, index),
+                                onClick: (e) => e.stopPropagation()
+                              },
+                              h("svg", {className: "slds-button__icon slds-button__icon_small", "aria-hidden": "true"},
+                                h("use", {xlinkHref: "symbols.svg#edit"})
                               )
+                              ) : null,
+                              queryValue ? h("button", {
+                                type: "button",
+                                className: "history-item-action-btn",
+                                title: isExpanded ? "Collapse query" : "Expand query",
+                                onMouseDown: (e) => this.onToggleExpand(e, index),
+                                onClick: (e) => e.stopPropagation()
+                              },
+                              h("svg", {className: "slds-button__icon slds-button__icon_small", "aria-hidden": "true"},
+                                h("use", {xlinkHref: isExpanded ? "symbols.svg#chevronup" : "symbols.svg#chevrondown"})
+                              )
+                              ) : null,
+                              this.props.onDelete ? h("button", {
+                                type: "button",
+                                className: "history-item-action-btn is-danger",
+                                title: "Delete",
+                                onMouseDown: (e) => this.onDeleteItem(e, index),
+                                onClick: (e) => e.stopPropagation()
+                              },
+                              h("svg", {className: "slds-button__icon slds-button__icon_small", "aria-hidden": "true"},
+                                h("use", {xlinkHref: "symbols.svg#delete"})
+                              )
+                              ) : null
                             )
                           ),
+                          // Compact single-line SQL preview when collapsed
+                          !isExpanded && hasName && queryValue ? h("div", {
+                            className: "history-item-preview",
+                            title: queryValue
+                          }, queryValue) : null,
                           // Expanded query display
                           isExpanded && queryValue ? h("div", {
-                            className: "slds-m-top_xx-small slds-p-around_xx-small",
-                            style: {
-                              backgroundColor: "#f3f2f2",
-                              borderRadius: "4px",
-                              fontSize: "0.75rem",
-                              fontFamily: "monospace",
-                              whiteSpace: "pre-wrap",
-                              wordBreak: "break-word",
-                              maxHeight: "200px",
-                              overflow: "auto"
-                            },
+                            className: "history-item-sql-expanded",
                             onClick: (e) => e.stopPropagation(),
                             onMouseDown: (e) => e.stopPropagation()
                           }, queryValue) : null,
                           // Tags section
                           tags.length > 0 || this.props.onUpdate ? h("div", {
-                            className: "slds-m-top_xx-small",
-                            style: {display: "flex", flexWrap: "wrap", gap: "4px", alignItems: "center"}
+                            className: "history-tags-row"
                           },
                           tags.map((tag, tagIndex) => {
                             const tagColor = getTagColor(tag);
                             return h("span", {
                               key: "tag-" + index + "-" + tagIndex,
-                              className: "slds-badge",
-                              style: {
-                                backgroundColor: tagColor,
-                                color: "#fff",
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "4px",
-                                padding: "2px 6px",
-                                fontSize: "0.75rem"
-                              },
+                              className: "history-tag-badge",
+                              style: {backgroundColor: tagColor},
                               onClick: (e) => e.stopPropagation(),
                               onMouseDown: (e) => e.stopPropagation()
                             },
                             h("span", {}, tag),
                             this.props.onUpdate ? h("button", {
-                              className: "slds-button slds-button_icon slds-button_icon-x-small",
+                              type: "button",
+                              className: "history-tag-remove-btn",
                               title: "Remove tag",
-                              style: {color: "#fff", padding: "0", marginLeft: "2px"},
                               onMouseDown: (e) => this.onDeleteTag(e, index, tagIndex),
                               onClick: (e) => e.stopPropagation()
                             },
-                            h("svg", {className: "slds-button__icon slds-button__icon_x-small", "aria-hidden": "true", style: {width: "0.5rem", height: "0.5rem"}},
+                            h("svg", {className: "slds-button__icon slds-button__icon_x-small", "aria-hidden": "true", style: {width: "0.55rem", height: "0.55rem", fill: "#fff"}},
                               h("use", {xlinkHref: "symbols.svg#close"})
                             )
                             ) : null
                             );
                           }),
                           this.props.onUpdate ? h("span", {
-                            style: {display: "inline-flex", alignItems: "center", gap: "2px"},
+                            style: {display: "inline-flex", alignItems: "center"},
                             onClick: (e) => e.stopPropagation(),
                             onMouseDown: (e) => e.stopPropagation()
                           },
                           h("input", {
                             type: "text",
-                            className: "slds-input slds-input_small",
-                            placeholder: "Add tag...",
+                            className: "history-tag-input",
+                            placeholder: "+ Add tag",
                             value: tagInputs[index] || "",
                             onChange: (e) => {
                               let newTagInputs = {...tagInputs};
@@ -629,8 +614,7 @@ export class HistoryBox extends React.Component {
                             },
                             onKeyDown: (e) => this.onTagInputKeyDown(e, index),
                             onClick: (e) => e.stopPropagation(),
-                            onMouseDown: (e) => e.stopPropagation(),
-                            style: {width: "80px", height: "20px", fontSize: "0.75rem", padding: "2px 4px"}
+                            onMouseDown: (e) => e.stopPropagation()
                           })
                           ) : null
                           ) : null

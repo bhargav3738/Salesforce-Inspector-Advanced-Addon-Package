@@ -2708,7 +2708,7 @@ class Model {
         .catch(onError));
     }
 
-    vm.setResultsFilter("");
+    vm.resultsFilter = "";
     vm.resultsFilterField = "";
     vm.resultsFilterOperator = "contains";
     vm.isWorking = true;

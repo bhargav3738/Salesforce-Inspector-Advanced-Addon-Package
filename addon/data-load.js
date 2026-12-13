@@ -258,7 +258,7 @@ export function DescribeInfo(spinFor, didUpdate, conn = sfConn) {
         sobjectInfo.sobject.promise = loadWithSwr({
           cacheKey: sobjectKey,
           url: sobjectInfo.global.urls.describe,
-          isValidData: data => typeof data == "object",
+          isValidData: data => Boolean(data) && typeof data == "object" && !Array.isArray(data),
           getSignature: getSobjectSignature,
           persistCache: setBoundedCache,
           onSuccess: (res, isInitial) => {

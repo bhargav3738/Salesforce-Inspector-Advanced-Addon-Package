@@ -29,7 +29,20 @@ module.exports = {
         "addon/react.js",
         "addon/react.min.js",
         // Node.js support for ES modules is still experimental. See https://nodejs.org/dist/latest-v12.x/docs/api/esm.html
-        "scripts/*"
+        "scripts/*.js"
+      ]
+    },
+    {
+      "env": {
+        "es6": true,
+        "node": true
+      },
+      "parserOptions": {
+        "ecmaVersion": 12,
+        "sourceType": "module"
+      },
+      "files": [
+        "scripts/*.mjs"
       ]
     }
   ],

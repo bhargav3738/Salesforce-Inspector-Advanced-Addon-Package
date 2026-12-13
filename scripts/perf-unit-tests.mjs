@@ -170,6 +170,27 @@ test("getCacheEntry returns fresh, stale, and null on TTL expiry", async () => {
   assert.equal(await getCache("staleKey"), undefined);
 });
 
+test("getCacheEntry treats missing, non-numeric, or non-object entries as expired and removes them", async () => {
+  const {chromeStorageMock} = setupEnvironment();
+
+  chromeStorageMock.store.set("sfInspectorCache_missingTs", {data: {ok: 1}});
+  chromeStorageMock.store.set("sfInspectorCache_badTs", {data: {ok: 1}, timestamp: "bad"});
+  chromeStorageMock.store.set("sfInspectorCache_nanTs", {data: {ok: 1}, timestamp: NaN});
+  chromeStorageMock.store.set("sfInspectorCache_primitive", "corrupt");
+
+  assert.equal(await getCacheEntry("missingTs"), null);
+  assert.equal(chromeStorageMock.store.has("sfInspectorCache_missingTs"), false);
+
+  assert.equal(await getCacheEntry("badTs"), null);
+  assert.equal(chromeStorageMock.store.has("sfInspectorCache_badTs"), false);
+
+  assert.equal(await getCacheEntry("nanTs"), null);
+  assert.equal(chromeStorageMock.store.has("sfInspectorCache_nanTs"), false);
+
+  assert.equal(await getCacheEntry("primitive"), null);
+  assert.equal(chromeStorageMock.store.has("sfInspectorCache_primitive"), false);
+});
+
 test("setBoundedCache enforces maxEntries and maxBytes via LRU eviction and survives quota error", async () => {
   const {chromeStorageMock} = setupEnvironment();
 
@@ -369,6 +390,51 @@ test("DescribeInfo hydrates global & sobject describe from fresh cache without s
   assert.equal(describeInfo.describeSobject(false, "Account").sobjectStatus, "ready");
   assert.deepEqual(resolvedAccount, accountPayload);
   assert.ok(didUpdateCount >= 2);
+});
+
+test("DescribeInfo rejects cached array payload for sobjectDescribe and falls back to conn.rest", async () => {
+  const {chromeStorageMock} = setupEnvironment();
+  const {DescribeInfo, apiVersion} = await loadDataLoadModule();
+
+  const accountUrl = "/services/data/v" + apiVersion + "/sobjects/Account/describe";
+  const globalPayload = {
+    sobjects: [
+      {name: "Account", label: "Account", urls: {describe: accountUrl}}
+    ]
+  };
+  const realAccount = {
+    name: "Account",
+    label: "Account",
+    fields: [{name: "Id", type: "id", label: "Account ID"}],
+    childRelationships: []
+  };
+  const freshTs = Date.now() - 30000;
+  const globalKey = "sfInspectorCache_describeGlobal_org1.my.salesforce.com_v" + apiVersion + "_data";
+  const sobjectKey = "sfInspectorCache_describeSobject_org1.my.salesforce.com_v" + apiVersion + "_data_account";
+
+  chromeStorageMock.store.set(globalKey, {data: globalPayload, timestamp: freshTs});
+  chromeStorageMock.store.set(sobjectKey, {data: [], timestamp: freshTs});
+
+  let spinCount = 0;
+  const restUrls = [];
+  const conn = {
+    instanceHostname: "org1.my.salesforce.com",
+    rest: async url => {
+      restUrls.push(url);
+      if (url === accountUrl) {
+        return realAccount;
+      }
+      throw new Error("Unexpected REST call: " + url);
+    }
+  };
+  const describeInfo = DescribeInfo(() => { spinCount++; }, () => {}, conn);
+
+  const resolvedAccount = await describeInfo.describeSobjectPromise(false, "Account");
+  assert.deepEqual(resolvedAccount, realAccount);
+  assert.deepEqual(restUrls, [accountUrl]);
+  assert.equal(spinCount, 1);
+  assert.equal(describeInfo.describeSobject(false, "Account").sobjectStatus, "ready");
+  assert.deepEqual(chromeStorageMock.store.get(sobjectKey).data, realAccount);
 });
 
 test("DescribeInfo stale hit hydrates immediately then silently revalidates only calling didUpdate on diff", async () => {
@@ -709,7 +775,7 @@ test("Popup loadSobjects SWR renders fresh cached list immediately with 0 API fe
     staleMs: SWR_STALE_MS,
     getCacheEntry: async (key, staleMs) => {
       getCacheArg = {key, staleMs};
-      return {data: cachedList, timestamp: Date.now() - 30_000, isStale: false};
+      return {data: cachedList, timestamp: Date.now() - 30000, isStale: false};
     },
     setCache: async () => {
       setCacheCalls++;
@@ -754,7 +820,7 @@ test("Popup loadSobjects SWR keeps cached list and suppresses error when stale b
   await loadSobjectsWithSWR({
     cacheKey: "popupSobjects_org1.my.salesforce.com_v62.0",
     staleMs: SWR_STALE_MS,
-    getCacheEntry: async () => ({data: cachedList, timestamp: Date.now() - 600_000, isStale: true}),
+    getCacheEntry: async () => ({data: cachedList, timestamp: Date.now() - 600000, isStale: true}),
     setCache: async () => {
       setCacheCalls++;
     },
@@ -785,7 +851,7 @@ test("Popup loadSobjects SWR keeps cached list and suppresses error when stale b
   await loadSobjectsWithSWR({
     cacheKey: "popupSobjects_org1.my.salesforce.com_v62.0",
     staleMs: SWR_STALE_MS,
-    getCacheEntry: async () => ({data: cachedList, timestamp: Date.now() - 600_000, isStale: true}),
+    getCacheEntry: async () => ({data: cachedList, timestamp: Date.now() - 600000, isStale: true}),
     setCache: async () => {
       setCacheCalls++;
     },
@@ -814,7 +880,7 @@ test("Popup loadSobjects SWR keeps cached list and suppresses error when stale b
   await loadSobjectsWithSWR({
     cacheKey: "popupSobjects_org1.my.salesforce.com_v62.0",
     staleMs: SWR_STALE_MS,
-    getCacheEntry: async () => ({data: cachedList, timestamp: Date.now() - 600_000, isStale: true}),
+    getCacheEntry: async () => ({data: cachedList, timestamp: Date.now() - 600000, isStale: true}),
     setCache: async (key, data) => {
       savedEntries.push({key, data});
     },
@@ -849,7 +915,7 @@ test("Popup loadSobjects SWR keeps cached list and suppresses error when stale b
   await loadSobjectsWithSWR({
     cacheKey: "popupSobjects_org1.my.salesforce.com_v62.0",
     staleMs: SWR_STALE_MS,
-    getCacheEntry: async () => ({data: cachedList, timestamp: Date.now() - 600_000, isStale: true}),
+    getCacheEntry: async () => ({data: cachedList, timestamp: Date.now() - 600000, isStale: true}),
     setCache: async (key, data) => {
       savedModified.push({key, data});
     },

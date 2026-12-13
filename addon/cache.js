@@ -94,6 +94,10 @@ export async function getCacheEntry(key, staleAfterMs = SWR_STALE_MS) {
   if (!entry) {
     return null;
   }
+  if (typeof entry !== "object" || typeof entry.timestamp !== "number" || !Number.isFinite(entry.timestamp)) {
+    await removeCache(key);
+    return null;
+  }
   let ttlMs = getTtlMs();
   let ageMs = Date.now() - entry.timestamp;
   if (ageMs > ttlMs) {

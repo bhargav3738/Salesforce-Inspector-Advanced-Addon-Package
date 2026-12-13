@@ -1,0 +1,81 @@
+import {SWR_STALE_MS} from "./cache.js";
+
+/**
+ * Returns a deterministic fingerprint of Popup sobjectsList entries for SWR diffing.
+ */
+export function getPopupSobjectsSignature(list) {
+  if (!Array.isArray(list)) {
+    return "";
+  }
+  return list.length + "\n" + list
+    .map(item => {
+      let name = (item && item.name) || "";
+      let label = (item && item.label) || "";
+      let keyPrefix = (item && item.keyPrefix) || "";
+      let apis = item && Array.isArray(item.availableApis) ? item.availableApis.join(",") : "";
+      return `${name}|${label}|${keyPrefix}|${apis}`;
+    })
+    .join("\n");
+}
+
+/**
+ * Loads Popup sobjectsList with Stale-While-Revalidate caching.
+ */
+export async function loadSobjectsWithSWR({
+  cacheKey,
+  staleMs = SWR_STALE_MS,
+  getCacheEntry,
+  setCache,
+  fetchFreshList,
+  onData,
+  onError
+}) {
+  let cached = null;
+  if (cacheKey && getCacheEntry) {
+    try {
+      cached = await getCacheEntry(cacheKey, staleMs);
+    } catch {
+      cached = null;
+    }
+  }
+
+  const hasCached = !!(cached && Array.isArray(cached.data) && cached.data.length > 0);
+  if (hasCached) {
+    if (onData) {
+      onData(cached.data, {fromCache: true, done: true});
+    }
+    if (!cached.isStale) {
+      return;
+    }
+  }
+
+  const onPartial = partialList => {
+    if (!hasCached && onData) {
+      onData(partialList, {fromCache: false, done: false});
+    }
+  };
+
+  try {
+    const fresh = await fetchFreshList({hasCached, onPartial});
+    if (Array.isArray(fresh) && fresh.length > 0) {
+      if (cacheKey && setCache) {
+        try {
+          await setCache(cacheKey, fresh);
+        } catch {
+          // Cache write failures should not prevent rendering fresh results.
+        }
+      }
+      if (!hasCached || getPopupSobjectsSignature(fresh) !== getPopupSobjectsSignature(cached.data)) {
+        if (onData) {
+          onData(fresh, {fromCache: false, done: true});
+        }
+      }
+    } else if (!hasCached && onData) {
+      onData([], {fromCache: false, done: true});
+    }
+  } catch (err) {
+    if (!hasCached && onError) {
+      onError(err);
+    }
+  }
+}

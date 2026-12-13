@@ -8,6 +8,7 @@ import {
   setBoundedCache,
   removeCacheByPrefix
 } from "../addon/cache.js";
+import {getPopupSobjectsSignature, loadSobjectsWithSWR} from "../addon/perf-utils.js";
 
 function createMockLocalStorage() {
   const store = new Map();
@@ -684,4 +685,279 @@ test("DescribeInfo.reloadAll() clears org cache and invalidates in-flight refres
   assert.equal(describeInfoNet.describeGlobal(false).globalDescribe.sobjects[0].label, "Fresh");
   assert.equal(chromeStorageMock.store.has(globalKey), true);
   assert.equal(chromeStorageMock.store.has(sobjectKey), true);
+});
+
+test("Popup loadSobjects SWR renders fresh cached list immediately with 0 API fetches", async () => {
+  const cachedList = [
+    {name: "Account", label: "Account", keyPrefix: "001", availableApis: ["regularApi"]},
+    {name: "ApexClass", label: "Apex Class", keyPrefix: "01p", availableApis: ["toolingApi"]}
+  ];
+  const dataCalls = [];
+  const errorCalls = [];
+  let fetchCalls = 0;
+  let setCacheCalls = 0;
+  let getCacheArg = null;
+
+  await loadSobjectsWithSWR({
+    cacheKey: "popupSobjects_org1.my.salesforce.com_v62.0",
+    staleMs: SWR_STALE_MS,
+    getCacheEntry: async (key, staleMs) => {
+      getCacheArg = {key, staleMs};
+      return {data: cachedList, timestamp: Date.now() - 30_000, isStale: false};
+    },
+    setCache: async () => {
+      setCacheCalls++;
+    },
+    fetchFreshList: async () => {
+      fetchCalls++;
+      return [];
+    },
+    onData: (list, meta) => {
+      dataCalls.push({list, meta});
+    },
+    onError: err => {
+      errorCalls.push(err);
+    }
+  });
+
+  assert.deepEqual(getCacheArg, {
+    key: "popupSobjects_org1.my.salesforce.com_v62.0",
+    staleMs: SWR_STALE_MS
+  });
+  assert.equal(dataCalls.length, 1);
+  assert.deepEqual(dataCalls[0], {
+    list: cachedList,
+    meta: {fromCache: true, done: true}
+  });
+  assert.equal(fetchCalls, 0);
+  assert.equal(setCacheCalls, 0);
+  assert.equal(errorCalls.length, 0);
+});
+
+test("Popup loadSobjects SWR keeps cached list and suppresses error when stale background refresh fails offline", async () => {
+  const cachedList = [
+    {name: "Account", label: "Account", keyPrefix: "001", availableApis: ["regularApi"]},
+    {name: "Contact", label: "Contact", keyPrefix: "003", availableApis: ["regularApi"]}
+  ];
+
+  // 1. Background rejection (offline / timeout) preserves cached list and suppresses onError
+  let activeList = null;
+  let dataCalls = [];
+  let errorCalls = [];
+  let setCacheCalls = 0;
+  await loadSobjectsWithSWR({
+    cacheKey: "popupSobjects_org1.my.salesforce.com_v62.0",
+    staleMs: SWR_STALE_MS,
+    getCacheEntry: async () => ({data: cachedList, timestamp: Date.now() - 600_000, isStale: true}),
+    setCache: async () => {
+      setCacheCalls++;
+    },
+    fetchFreshList: async ({hasCached, onPartial}) => {
+      assert.equal(hasCached, true);
+      onPartial([{name: "Account", label: "Account", keyPrefix: "001", availableApis: ["regularApi"]}]);
+      throw new Error("Network error, offline or timeout");
+    },
+    onData: (list, meta) => {
+      activeList = list;
+      dataCalls.push({list, meta});
+    },
+    onError: err => {
+      errorCalls.push(err);
+    }
+  });
+
+  assert.equal(dataCalls.length, 1);
+  assert.deepEqual(dataCalls[0], {list: cachedList, meta: {fromCache: true, done: true}});
+  assert.deepEqual(activeList, cachedList);
+  assert.equal(errorCalls.length, 0);
+  assert.equal(setCacheCalls, 0);
+
+  // 2. Background resolving to empty [] preserves cached list and skips setCache / onError
+  dataCalls = [];
+  errorCalls = [];
+  setCacheCalls = 0;
+  await loadSobjectsWithSWR({
+    cacheKey: "popupSobjects_org1.my.salesforce.com_v62.0",
+    staleMs: SWR_STALE_MS,
+    getCacheEntry: async () => ({data: cachedList, timestamp: Date.now() - 600_000, isStale: true}),
+    setCache: async () => {
+      setCacheCalls++;
+    },
+    fetchFreshList: async () => [],
+    onData: (list, meta) => {
+      activeList = list;
+      dataCalls.push({list, meta});
+    },
+    onError: err => {
+      errorCalls.push(err);
+    }
+  });
+
+  assert.equal(dataCalls.length, 1);
+  assert.deepEqual(activeList, cachedList);
+  assert.equal(errorCalls.length, 0);
+  assert.equal(setCacheCalls, 0);
+
+  // 3. Background resolving with identical list refreshes cache timestamp without duplicate onData
+  dataCalls = [];
+  errorCalls = [];
+  const savedEntries = [];
+  const identicalFreshList = JSON.parse(JSON.stringify(cachedList));
+  assert.equal(getPopupSobjectsSignature(identicalFreshList), getPopupSobjectsSignature(cachedList));
+
+  await loadSobjectsWithSWR({
+    cacheKey: "popupSobjects_org1.my.salesforce.com_v62.0",
+    staleMs: SWR_STALE_MS,
+    getCacheEntry: async () => ({data: cachedList, timestamp: Date.now() - 600_000, isStale: true}),
+    setCache: async (key, data) => {
+      savedEntries.push({key, data});
+    },
+    fetchFreshList: async ({onPartial}) => {
+      onPartial([{name: "Account", label: "Account", keyPrefix: "001", availableApis: ["regularApi"]}]);
+      return identicalFreshList;
+    },
+    onData: (list, meta) => {
+      dataCalls.push({list, meta});
+    },
+    onError: err => {
+      errorCalls.push(err);
+    }
+  });
+
+  assert.equal(savedEntries.length, 1);
+  assert.equal(savedEntries[0].key, "popupSobjects_org1.my.salesforce.com_v62.0");
+  assert.deepEqual(savedEntries[0].data, identicalFreshList);
+  assert.equal(dataCalls.length, 1);
+  assert.equal(errorCalls.length, 0);
+
+  // 4. Background resolving with modified list writes fresh cache and triggers second onData
+  dataCalls = [];
+  errorCalls = [];
+  const savedModified = [];
+  const modifiedFreshList = [
+    ...cachedList,
+    {name: "Case", label: "Case", keyPrefix: "500", availableApis: ["regularApi"]}
+  ];
+  assert.notEqual(getPopupSobjectsSignature(modifiedFreshList), getPopupSobjectsSignature(cachedList));
+
+  await loadSobjectsWithSWR({
+    cacheKey: "popupSobjects_org1.my.salesforce.com_v62.0",
+    staleMs: SWR_STALE_MS,
+    getCacheEntry: async () => ({data: cachedList, timestamp: Date.now() - 600_000, isStale: true}),
+    setCache: async (key, data) => {
+      savedModified.push({key, data});
+    },
+    fetchFreshList: async () => modifiedFreshList,
+    onData: (list, meta) => {
+      dataCalls.push({list, meta});
+    },
+    onError: err => {
+      errorCalls.push(err);
+    }
+  });
+
+  assert.equal(savedModified.length, 1);
+  assert.deepEqual(savedModified[0].data, modifiedFreshList);
+  assert.equal(dataCalls.length, 2);
+  assert.deepEqual(dataCalls[0], {list: cachedList, meta: {fromCache: true, done: true}});
+  assert.deepEqual(dataCalls[1], {list: modifiedFreshList, meta: {fromCache: false, done: true}});
+  assert.equal(errorCalls.length, 0);
+});
+
+test("Popup loadSobjects SWR fetches on cache miss and saves non-empty results", async () => {
+  const partialList = [{name: "Account", label: "Account", keyPrefix: "001", availableApis: ["regularApi"]}];
+  const freshList = [
+    ...partialList,
+    {name: "Lead", label: "Lead", keyPrefix: "00Q", availableApis: ["regularApi"]}
+  ];
+
+  // 1. Cold miss with non-empty fresh results
+  let dataCalls = [];
+  let errorCalls = [];
+  const saved = [];
+  await loadSobjectsWithSWR({
+    cacheKey: "popupSobjects_org1.my.salesforce.com_v62.0",
+    staleMs: SWR_STALE_MS,
+    getCacheEntry: async () => null,
+    setCache: async (key, data) => {
+      saved.push({key, data});
+    },
+    fetchFreshList: async ({hasCached, onPartial}) => {
+      assert.equal(hasCached, false);
+      onPartial(partialList);
+      return freshList;
+    },
+    onData: (list, meta) => {
+      dataCalls.push({list, meta});
+    },
+    onError: err => {
+      errorCalls.push(err);
+    }
+  });
+
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].key, "popupSobjects_org1.my.salesforce.com_v62.0");
+  assert.deepEqual(saved[0].data, freshList);
+  assert.deepEqual(dataCalls, [
+    {list: partialList, meta: {fromCache: false, done: false}},
+    {list: freshList, meta: {fromCache: false, done: true}}
+  ]);
+  assert.equal(errorCalls.length, 0);
+
+  // 2. Cold miss rejection calls onError and does not call setCache
+  dataCalls = [];
+  errorCalls = [];
+  let setCacheCalls = 0;
+  const boom = new Error("Cold miss API failure");
+  await loadSobjectsWithSWR({
+    cacheKey: "popupSobjects_org1.my.salesforce.com_v62.0",
+    staleMs: SWR_STALE_MS,
+    getCacheEntry: async () => null,
+    setCache: async () => {
+      setCacheCalls++;
+    },
+    fetchFreshList: async () => {
+      throw boom;
+    },
+    onData: (list, meta) => {
+      dataCalls.push({list, meta});
+    },
+    onError: err => {
+      errorCalls.push(err);
+    }
+  });
+
+  assert.equal(dataCalls.length, 0);
+  assert.equal(setCacheCalls, 0);
+  assert.equal(errorCalls.length, 1);
+  assert.equal(errorCalls[0], boom);
+
+  // 3. Null cacheKey skips cache read/write gracefully
+  dataCalls = [];
+  errorCalls = [];
+  let getCacheCalls = 0;
+  setCacheCalls = 0;
+  await loadSobjectsWithSWR({
+    cacheKey: null,
+    staleMs: SWR_STALE_MS,
+    getCacheEntry: async () => {
+      getCacheCalls++;
+      return null;
+    },
+    setCache: async () => {
+      setCacheCalls++;
+    },
+    fetchFreshList: async () => freshList,
+    onData: (list, meta) => {
+      dataCalls.push({list, meta});
+    },
+    onError: err => {
+      errorCalls.push(err);
+    }
+  });
+
+  assert.equal(getCacheCalls, 0);
+  assert.equal(setCacheCalls, 0);
+  assert.deepEqual(dataCalls, [{list: freshList, meta: {fromCache: false, done: true}}]);
+  assert.equal(errorCalls.length, 0);
 });

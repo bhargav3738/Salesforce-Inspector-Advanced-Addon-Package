@@ -4,7 +4,8 @@ import {queryActiveTraceFlags, enableTraceFlag, deleteTraceFlags} from "./trace-
 import {getAllFieldSetupLinks} from "./setup-links.js";
 import {setupLinks} from "./links.js";
 import {AIAssistant} from "./ai-assistant.js";
-import {getCache, setCache} from "./cache.js";
+import {SWR_STALE_MS, getCache, getCacheEntry, setCache} from "./cache.js";
+import {loadSobjectsWithSWR} from "./perf-utils.js";
 
 let h = React.createElement;
 
@@ -1100,66 +1101,16 @@ class AllDataBox extends React.PureComponent {
   }
 
   loadSobjects() {
-    let entityMap = new Map();
+    let orgHost = sfConn.instanceHostname || this.props.sfHost || "";
+    let cacheKey = orgHost ? "popupSobjects_" + orgHost + "_v" + apiVersion : null;
 
-    function addEntity(sobj, api) {
-      let {name, label, keyPrefix, durableId, isCustomSetting, recordTypesSupported, isEverCreatable, newUrl, createable, customSetting} = sobj;
-      label = label || ""; // Avoid null exceptions if the object does not have a label (some don't). All objects have a name. Not needed for keyPrefix since we only do equality comparisons on those.
-      let entity = entityMap.get(name);
-      if (entity) {
-        if (!entity.label) { // Doesn't seem to be needed, but if we have to do it for keyPrefix, we can just as well do it for label.
-          entity.label = label;
-        }
-        if (!entity.keyPrefix) { // For some objects the keyPrefix is only available in some of the APIs.
-          entity.keyPrefix = keyPrefix;
-        }
-        if (!entity.durableId) {
-          entity.durableId = durableId;
-        }
-        if (entity.isEverCreatable == undefined) {
-          entity.isEverCreatable = isEverCreatable || createable;
-        }
-        if (!entity.newUrl) {
-          entity.newUrl = newUrl;
-        }
-        if (entity.recordTypesSupported == undefined) {
-          entity.recordTypesSupported = recordTypesSupported;
-        }
-        if (entity.isCustomSetting == undefined) {
-          entity.isCustomSetting = isCustomSetting || customSetting;
-        }
-      } else {
-        entity = {
-          availableApis: [],
-          name,
-          label,
-          keyPrefix,
-          durableId,
-          isCustomSetting,
-          availableKeyPrefix: null,
-          recordTypesSupported,
-          isEverCreatable,
-          newUrl
-        };
-        entityMap.set(name, entity);
-      }
-      if (api) {
-        entity.availableApis.push(api);
-        if (keyPrefix) {
-          entity.availableKeyPrefix = keyPrefix;
-        }
-      }
-    }
-
-    let hasSobjectLoadError = false;
-    let publishSobjects = (done = false) => {
+    let publishSobjects = (list, {done = false} = {}) => {
       if (!this._isMounted) {
         return;
       }
-      let list = Array.from(entityMap.values());
       this.setState(prevState => ({
         sobjectsLoading: done ? false : prevState.sobjectsLoading,
-        sobjectsError: done ? (hasSobjectLoadError && list.length === 0) : prevState.sobjectsError,
+        sobjectsError: done ? false : prevState.sobjectsError,
         sobjectsList: list
       }), () => {
         if (!this._isMounted) {
@@ -1172,78 +1123,147 @@ class AllDataBox extends React.PureComponent {
       });
     };
 
-    function getObjects(url, api) {
-      return sfConn.rest(url, {logErrors: false}).then(describe => {
-        for (let sobject of describe.sobjects) {
-          addEntity(sobject, api);
-        }
-        publishSobjects(false);
-      }).catch(err => {
-        hasSobjectLoadError = true;
-        if (err?.message !== "Network error, offline or timeout") {
-          console.error("list " + api + " sobjects", err);
-        }
-      });
-    }
+    loadSobjectsWithSWR({
+      cacheKey,
+      staleMs: SWR_STALE_MS,
+      getCacheEntry,
+      setCache,
+      fetchFreshList: ({hasCached, onPartial}) => {
+        let entityMap = new Map();
 
-    function getEntityDefinitions(){
-      return sfConn.rest("/services/data/v" + apiVersion + "/tooling/query?q=" + encodeURIComponent("SELECT COUNT() FROM EntityDefinition"), {logErrors: false})
-        .then(res => {
-          let entityNb = res.totalSize;
-          let bucketPromises = [];
-          for (let bucket = 0; bucket < Math.ceil(entityNb / 2000); bucket++) {
-            let offset = bucket > 0 ? " OFFSET " + (bucket * 2000) : "";
-            let query = "SELECT QualifiedApiName, Label, KeyPrefix, DurableId, IsCustomSetting, RecordTypesSupported, NewUrl, IsEverCreatable FROM EntityDefinition ORDER BY QualifiedApiName ASC LIMIT 2000" + offset;
-            bucketPromises.push(
-              sfConn.rest("/services/data/v" + apiVersion + "/tooling/query?q=" + encodeURIComponent(query), {logErrors: false})
-                .then(respEntity => {
-                  for (let record of respEntity.records) {
-                    addEntity({
-                      name: record.QualifiedApiName,
-                      label: record.Label,
-                      keyPrefix: record.KeyPrefix,
-                      durableId: record.DurableId,
-                      isCustomSetting: record.IsCustomSetting,
-                      recordTypesSupported: record.RecordTypesSupported,
-                      newUrl: record.NewUrl,
-                      isEverCreatable: record.IsEverCreatable
-                    }, null);
-                  }
-                }).catch(err => {
-                  if (err?.message !== "Network error, offline or timeout") {
-                    console.error("list entity definitions: ", err);
-                  }
-                })
-            );
+        function addEntity(sobj, api) {
+          let {name, label, keyPrefix, durableId, isCustomSetting, recordTypesSupported, isEverCreatable, newUrl, createable, customSetting} = sobj;
+          label = label || ""; // Avoid null exceptions if the object does not have a label (some don't). All objects have a name. Not needed for keyPrefix since we only do equality comparisons on those.
+          let entity = entityMap.get(name);
+          if (entity) {
+            if (!entity.label) { // Doesn't seem to be needed, but if we have to do it for keyPrefix, we can just as well do it for label.
+              entity.label = label;
+            }
+            if (!entity.keyPrefix) { // For some objects the keyPrefix is only available in some of the APIs.
+              entity.keyPrefix = keyPrefix;
+            }
+            if (!entity.durableId) {
+              entity.durableId = durableId;
+            }
+            if (entity.isEverCreatable == undefined) {
+              entity.isEverCreatable = isEverCreatable || createable;
+            }
+            if (!entity.newUrl) {
+              entity.newUrl = newUrl;
+            }
+            if (entity.recordTypesSupported == undefined) {
+              entity.recordTypesSupported = recordTypesSupported;
+            }
+            if (entity.isCustomSetting == undefined) {
+              entity.isCustomSetting = isCustomSetting || customSetting;
+            }
+          } else {
+            entity = {
+              availableApis: [],
+              name,
+              label,
+              keyPrefix,
+              durableId,
+              isCustomSetting,
+              availableKeyPrefix: null,
+              recordTypesSupported,
+              isEverCreatable,
+              newUrl
+            };
+            entityMap.set(name, entity);
           }
-          return Promise.all(bucketPromises);
-        }).catch(err => {
-          if (err?.message !== "Network error, offline or timeout") {
-            console.error("count entity definitions: ", err);
+          if (api) {
+            entity.availableApis.push(api);
+            if (keyPrefix) {
+              entity.availableKeyPrefix = keyPrefix;
+            }
           }
+        }
+
+        let hasSobjectLoadError = false;
+        let lastError = null;
+
+        function getObjects(url, api) {
+          return sfConn.rest(url, {logErrors: false}).then(describe => {
+            for (let sobject of describe.sobjects) {
+              addEntity(sobject, api);
+            }
+            if (!hasCached) {
+              onPartial(Array.from(entityMap.values()));
+            }
+          }).catch(err => {
+            hasSobjectLoadError = true;
+            lastError = err;
+            if (err?.message !== "Network error, offline or timeout") {
+              console.error("list " + api + " sobjects", err);
+            }
+          });
+        }
+
+        function getEntityDefinitions() {
+          return sfConn.rest("/services/data/v" + apiVersion + "/tooling/query?q=" + encodeURIComponent("SELECT COUNT() FROM EntityDefinition"), {logErrors: false})
+            .then(res => {
+              let entityNb = res.totalSize;
+              let bucketPromises = [];
+              for (let bucket = 0; bucket < Math.ceil(entityNb / 2000); bucket++) {
+                let offset = bucket > 0 ? " OFFSET " + (bucket * 2000) : "";
+                let query = "SELECT QualifiedApiName, Label, KeyPrefix, DurableId, IsCustomSetting, RecordTypesSupported, NewUrl, IsEverCreatable FROM EntityDefinition ORDER BY QualifiedApiName ASC LIMIT 2000" + offset;
+                bucketPromises.push(
+                  sfConn.rest("/services/data/v" + apiVersion + "/tooling/query?q=" + encodeURIComponent(query), {logErrors: false})
+                    .then(respEntity => {
+                      for (let record of respEntity.records) {
+                        addEntity({
+                          name: record.QualifiedApiName,
+                          label: record.Label,
+                          keyPrefix: record.KeyPrefix,
+                          durableId: record.DurableId,
+                          isCustomSetting: record.IsCustomSetting,
+                          recordTypesSupported: record.RecordTypesSupported,
+                          newUrl: record.NewUrl,
+                          isEverCreatable: record.IsEverCreatable
+                        }, null);
+                      }
+                    }).catch(err => {
+                      if (err?.message !== "Network error, offline or timeout") {
+                        console.error("list entity definitions: ", err);
+                      }
+                    })
+                );
+              }
+              return Promise.all(bucketPromises);
+            }).catch(err => {
+              if (err?.message !== "Network error, offline or timeout") {
+                console.error("count entity definitions: ", err);
+              }
+            });
+        }
+
+        return Promise.all([
+          // Get objects the user can access from the regular API
+          getObjects("/services/data/v" + apiVersion + "/sobjects/", "regularApi"),
+          // Get objects the user can access from the tooling API
+          getObjects("/services/data/v" + apiVersion + "/tooling/sobjects/", "toolingApi"),
+          // Get all objects, even the ones the user cannot access from any API
+          // These records are less interesting than the ones the user has access to, but still interesting since we can get information about them using the tooling API
+          // If there are too many records, we get "EXCEEDED_ID_LIMIT: EntityDefinition does not support queryMore(), use LIMIT to restrict the results to a single batch"
+          // Even if documentation mention that LIMIT and OFFSET are not supported, we use it to split the EntityDefinition queries into 2000 buckets
+          getEntityDefinitions(),
+        ]).then(() => {
+          let list = Array.from(entityMap.values());
+          if ((hasSobjectLoadError && list.length === 0) || (hasCached && list.length === 0)) {
+            throw lastError || new Error("Failed to load sobjects");
+          }
+          return list;
         });
-    }
-
-    Promise.all([
-      // Get objects the user can access from the regular API
-      getObjects("/services/data/v" + apiVersion + "/sobjects/", "regularApi"),
-      // Get objects the user can access from the tooling API
-      getObjects("/services/data/v" + apiVersion + "/tooling/sobjects/", "toolingApi"),
-      // Get all objects, even the ones the user cannot access from any API
-      // These records are less interesting than the ones the user has access to, but still interesting since we can get information about them using the tooling API
-      // If there are too many records, we get "EXCEEDED_ID_LIMIT: EntityDefinition does not support queryMore(), use LIMIT to restrict the results to a single batch"
-      // Even if documentation mention that LIMIT and OFFSET are not supported, we use it to split the EntityDefinition queries into 2000 buckets
-      getEntityDefinitions(),
-    ])
-      .then(() => {
-        publishSobjects(true);
-      })
-      .catch(e => {
+      },
+      onData: publishSobjects,
+      onError: e => {
         console.error(e);
         if (this._isMounted) {
           this.setState({sobjectsLoading: false, sobjectsError: true});
         }
-      });
+      }
+    });
   }
 
   render() {

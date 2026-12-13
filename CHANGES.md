@@ -39,6 +39,9 @@
 - Options (Data Export): add **Download Queries (.json)** and **Upload Queries (.json)** backup & restore controls with smart merge (deduplicates, merges tags, supports legacy query arrays, and offers optional replace mode) so saved queries and custom templates migrate cleanly across manual extension updates
 - Popup: search Users by `Alias` and `Email` in addition to `Name` and `Username`, highlight alias matches, trim leading/trailing whitespace on pasted or typed search terms across Users, Objects, and Shortcuts, fix intermittent "No record to display" caused by startup URL message races, `EntityDefinition` blocking `sobjectsList`, and `updateSelection` `setState` timing, guard unmounted `setState` warnings, and retry failed background `sobjects` loads without unload error spam
 - Data Transfer: disambiguate child relationships sharing the same `relationshipName` (e.g. multiple `FinanceTransactions` lookups) by field name so all relationships render and toggle independently without duplicate React key warnings
+- Performance (Metadata Cache): add stale-while-revalidate (SWR) persistent caching with a 5-minute freshness window in `cache.js`, `data-load.js` (`DescribeInfo`), and `popup.js` (`sobjectsList`), plus serialized LRU-bounded `describeSobject` storage (25 entries / 4 MB cap)
+- Performance (Data Export): debounce "Filter Results" by 150ms, isolate "Query Label" typing into local component state, and throttle multi-page batch result redraws to 200ms
+- Performance (Extension Pages): switch all 17 React HTML pages to load production `react.min.js` and `react-dom.min.js` in unpacked builds
 - Security: the `state` URL parameter only selects the org when it comes with an OAuth authorization code, so a link can no longer run a page against another org than the one of its `host` parameter
 
 ## Version 1.43

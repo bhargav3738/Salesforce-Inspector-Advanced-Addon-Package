@@ -62,6 +62,15 @@ All user-facing updates are also tracked in [CHANGES.md](./CHANGES.md).
   - Fixed a class-name operator-precedence bug and filtered invalid/`null` entries in `QueryTemplatesOption`.
 - **Background (`addon/background.js`)**: Guarded `sender.tab?.cookieStoreId` in `getSfHost` and `getSession` so calls from extension popups without a tab do not throw.
 
+### 5. Performance & Caching (`addon/cache.js`, `addon/data-load.js`, `addon/popup.js`, `addon/data-export.js`, `addon/perf-utils.js`, `addon/*.html`)
+- **Stale-While-Revalidate (SWR) persistent metadata cache (`addon/cache.js`, `addon/data-load.js`, `addon/popup.js`, `addon/perf-utils.js`)**:
+  - Added `SWR_STALE_MS` (5-minute freshness window), `getCacheEntry()`, and serialized LRU-bounded `setBoundedCache()` (defaulting to 25 entries / 4 MB approximate UTF-16 byte cap via `_describeIndex`) in `addon/cache.js`.
+  - Updated `DescribeInfo` (`addon/data-load.js`) and Popup `sobjectsList` (`addon/popup.js` via `loadSobjectsWithSWR()`) to serve cached metadata immediately, skip redundant network fetches while fresh, and revalidate in the background when stale, updating UI only when signatures differ.
+- **Data Export UI hot-path optimizations (`addon/data-export.js`, `addon/perf-utils.js`)**:
+  - Debounced **Filter Results** typing by 150ms (`createDebouncer`), isolated **Query Label** input state in `QueryLabelInput` (`syncControlledInputState`) to avoid full-app re-renders per keystroke, and throttled multi-page batch result redraws to 200ms (`createThrottler`).
+- **Production React across unpacked HTML pages (`addon/*.html`)**:
+  - Switched all 17 React extension HTML pages to load minified `react.min.js` and `react-dom.min.js` directly in unpacked builds while keeping `scripts/release-build.js` compatible.
+
 ---
 
 ## Features
@@ -108,7 +117,7 @@ In orgs with **API Access Control** enabled, authenticate using OAuth 2.0 (PKCE)
 
 ## Local Installation & Development
 
-All extension source lives in `addon/` as plain unbundled ES modules, HTML, CSS, and React (`react.js` / `react-dom.js`).
+All extension source lives in `addon/` as plain unbundled ES modules, HTML, CSS, and production React (`react.min.js` / `react-dom.min.js`).
 
 ### Chrome / Edge
 

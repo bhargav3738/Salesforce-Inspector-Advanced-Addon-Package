@@ -6,6 +6,7 @@ import {csvParse} from "./csv-parse.js";
 import {DescribeInfo, copyToClipboard, tableToHtml} from "./data-load.js";
 import {ScrollTable, TableModel} from "./record-table.js";
 import {createImportArgs, importActionLabel, soapImport} from "./import-engine.js";
+import {skipUnknownColumns} from "./perf-utils.js";
 class Model {
 
   constructor(sfHost, args) {
@@ -86,7 +87,7 @@ class Model {
       }
       this.importAction = action;
     }
-    if (args.has("data")) {
+    if (args.has("data") && this.importData && this.importData.importTable) {
       // Skip unknown columns only once the object is described and the final action is known:
       // before that columnList() is empty (or only Id for delete), and a skip is never undone by refreshColumn()
       this.describeInfo.describeSobject(this.apiType == "Tooling", this.importType, sobjectDescribe => {
@@ -306,10 +307,8 @@ class Model {
   }
 
   skipAllUnknownFields() {
-    for (let column of this.importData.importTable.header) {
-      if (column.columnUnknownField() || column.columnError()) {
-        column.columnSkip();
-      }
+    if (!skipUnknownColumns(this.importData && this.importData.importTable)) {
+      return;
     }
     this.didUpdate();
   }

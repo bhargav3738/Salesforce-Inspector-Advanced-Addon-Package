@@ -15,7 +15,8 @@ import {
   createThrottler,
   syncControlledInputState,
   isSalesforceId,
-  buildContextExportQuery
+  buildContextExportQuery,
+  skipUnknownColumns
 } from "../addon/perf-utils.js";
 
 function createMockLocalStorage() {
@@ -1127,4 +1128,21 @@ test("isSalesforceId and buildContextExportQuery reject 15-character custom obje
     buildContextExportQuery("Opportunity", "006fj000009I1fAAAS"),
     "SELECT Id FROM Opportunity WHERE Id = '006fj000009I1fAAAS'"
   );
+});
+
+test("skipUnknownColumns ignores null/missing importTable and skips unknown or errored columns", () => {
+  assert.equal(skipUnknownColumns(null), false);
+  assert.equal(skipUnknownColumns(undefined), false);
+  assert.equal(skipUnknownColumns({}), false);
+
+  let skipped = [];
+  const table = {
+    header: [
+      {name: "Id", columnUnknownField: () => false, columnError: () => false, columnSkip: () => skipped.push("Id")},
+      {name: "BadCol", columnUnknownField: () => true, columnError: () => false, columnSkip: () => skipped.push("BadCol")},
+      {name: "ErrCol", columnUnknownField: () => false, columnError: () => "Error", columnSkip: () => skipped.push("ErrCol")}
+    ]
+  };
+  assert.equal(skipUnknownColumns(table), true);
+  assert.deepEqual(skipped, ["BadCol", "ErrCol"]);
 });

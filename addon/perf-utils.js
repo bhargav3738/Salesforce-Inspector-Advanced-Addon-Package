@@ -201,3 +201,19 @@ export function buildContextExportQuery(contextSobject, contextRecordId) {
   }
   return query;
 }
+
+/**
+ * Marks unknown or errored columns in `importTable` as skipped, returning `true`
+ * when the table exists (guarding against null `importTable` on invalid/empty input).
+ */
+export function skipUnknownColumns(importTable) {
+  if (!importTable || !Array.isArray(importTable.header)) {
+    return false;
+  }
+  for (let column of importTable.header) {
+    if (column.columnUnknownField() || column.columnError()) {
+      column.columnSkip();
+    }
+  }
+  return true;
+}

@@ -6,17 +6,22 @@
 
 const CACHE_PREFIX = "sfInspectorCache_";
 const DEFAULT_TTL_HOURS = 24;
+const DESCRIBE_INDEX_KEY = "_describeIndex";
 
-let currentBrowser;
-if (typeof browser !== "undefined") {
-  currentBrowser = browser;
-} else if (typeof chrome !== "undefined") {
-  currentBrowser = chrome;
-} else {
-  currentBrowser = null;
+export const SWR_STALE_MS = 5 * 60 * 1000;
+
+function getCurrentBrowser() {
+  if (typeof browser !== "undefined") {
+    return browser;
+  }
+  if (typeof chrome !== "undefined") {
+    return chrome;
+  }
+  return null;
 }
 
 function hasStorageLocal() {
+  let currentBrowser = getCurrentBrowser();
   return !!(currentBrowser && currentBrowser.storage && currentBrowser.storage.local);
 }
 
@@ -30,7 +35,7 @@ function getTtlMs() {
 
 async function storageGet(fullKey) {
   if (hasStorageLocal()) {
-    let res = await currentBrowser.storage.local.get(fullKey);
+    let res = await getCurrentBrowser().storage.local.get(fullKey);
     return res[fullKey];
   }
   let raw = localStorage.getItem(fullKey);
@@ -39,7 +44,7 @@ async function storageGet(fullKey) {
 
 async function storageSet(fullKey, value) {
   if (hasStorageLocal()) {
-    await currentBrowser.storage.local.set({[fullKey]: value});
+    await getCurrentBrowser().storage.local.set({[fullKey]: value});
     return;
   }
   localStorage.setItem(fullKey, JSON.stringify(value));
@@ -47,16 +52,17 @@ async function storageSet(fullKey, value) {
 
 async function storageRemove(fullKey) {
   if (hasStorageLocal()) {
-    await currentBrowser.storage.local.remove(fullKey);
+    await getCurrentBrowser().storage.local.remove(fullKey);
     return;
   }
   localStorage.removeItem(fullKey);
 }
 
-async function storageRemoveAllCacheKeys() {
+async function storageRemoveByFullPrefix(fullPrefix) {
   if (hasStorageLocal()) {
+    let currentBrowser = getCurrentBrowser();
     let all = await currentBrowser.storage.local.get(null);
-    let keys = Object.keys(all).filter(k => k.startsWith(CACHE_PREFIX));
+    let keys = Object.keys(all).filter(k => k.startsWith(fullPrefix));
     if (keys.length > 0) {
       await currentBrowser.storage.local.remove(keys);
     }
@@ -65,30 +71,47 @@ async function storageRemoveAllCacheKeys() {
   let keys = [];
   for (let i = 0; i < localStorage.length; i++) {
     let key = localStorage.key(i);
-    if (key && key.startsWith(CACHE_PREFIX)) {
+    if (key && key.startsWith(fullPrefix)) {
       keys.push(key);
     }
   }
   keys.forEach(key => localStorage.removeItem(key));
 }
 
-// Returns the cached value for `key`, or undefined if missing or expired.
-export async function getCache(key) {
+async function storageRemoveAllCacheKeys() {
+  await storageRemoveByFullPrefix(CACHE_PREFIX);
+}
+
+// Returns {data, timestamp, isStale} for `key`, or null if missing, unreadable, or expired.
+export async function getCacheEntry(key, staleAfterMs = SWR_STALE_MS) {
   let entry;
   try {
     entry = await storageGet(CACHE_PREFIX + key);
   } catch (e) {
     console.warn("[SFInspector] cache read failed for " + key, e);
-    return undefined;
+    return null;
   }
   if (!entry) {
-    return undefined;
+    return null;
   }
-  if (Date.now() - entry.timestamp > getTtlMs()) {
-    removeCache(key);
-    return undefined;
+  let ttlMs = getTtlMs();
+  let ageMs = Date.now() - entry.timestamp;
+  if (ageMs > ttlMs) {
+    await removeCache(key);
+    return null;
   }
-  return entry.data;
+  let effectiveStaleMs = Math.min(staleAfterMs, ttlMs);
+  return {
+    data: entry.data,
+    timestamp: entry.timestamp,
+    isStale: effectiveStaleMs > 0 && ageMs > effectiveStaleMs
+  };
+}
+
+// Returns the cached value for `key`, or undefined if missing or expired.
+export async function getCache(key) {
+  let entry = await getCacheEntry(key, 0);
+  return entry ? entry.data : undefined;
 }
 
 // Like getCache, but never expires/deletes the entry. For caches that track their own
@@ -117,6 +140,88 @@ export async function removeCache(key) {
     await storageRemove(CACHE_PREFIX + key);
   } catch (e) {
     console.warn("[SFInspector] cache remove failed for " + key, e);
+  }
+}
+
+// Writes `data` under `key` while bounding the LRU set tracked in `_describeIndex`
+// by entry count and total approximate UTF-16 byte size, surviving storage quota errors.
+export async function setBoundedCache(key, data, {maxEntries = 25, maxBytes = 4 * 1024 * 1024} = {}) {
+  let serialized = JSON.stringify(data);
+  let approxBytes = (serialized ? serialized.length : 0) * 2;
+  if (approxBytes > maxBytes) {
+    console.warn("[SFInspector] cache entry exceeds maxBytes for " + key);
+    return;
+  }
+
+  let index;
+  try {
+    index = await storageGet(CACHE_PREFIX + DESCRIBE_INDEX_KEY);
+  } catch (e) {
+    index = [];
+  }
+  if (!Array.isArray(index)) {
+    index = [];
+  }
+  index = index.filter(item => item && item.key !== key);
+  let totalBytes = index.reduce((sum, item) => sum + (item.approxBytes || 0), 0);
+
+  while (index.length > 0 && (index.length >= maxEntries || totalBytes + approxBytes > maxBytes)) {
+    let evicted = index.shift();
+    totalBytes -= evicted.approxBytes || 0;
+    await removeCache(evicted.key);
+  }
+  if (maxEntries <= 0) {
+    try {
+      await storageSet(CACHE_PREFIX + DESCRIBE_INDEX_KEY, index);
+    } catch (e) {
+      console.warn("[SFInspector] cache index write failed", e);
+    }
+    return;
+  }
+
+  let now = Date.now();
+  let entry = {data, timestamp: now};
+  let wroteData = false;
+  try {
+    await storageSet(CACHE_PREFIX + key, entry);
+    wroteData = true;
+  } catch (e) {
+    if (index.length > 0) {
+      let oldest = index.shift();
+      await removeCache(oldest.key);
+      try {
+        await storageSet(CACHE_PREFIX + key, entry);
+        wroteData = true;
+      } catch (retryErr) {
+        console.warn("[SFInspector] bounded cache write failed after eviction for " + key, retryErr);
+      }
+    } else {
+      console.warn("[SFInspector] bounded cache write failed for " + key, e);
+    }
+  }
+
+  if (wroteData) {
+    index.push({key, approxBytes, lastAccessed: now});
+  }
+  try {
+    await storageSet(CACHE_PREFIX + DESCRIBE_INDEX_KEY, index);
+  } catch (e) {
+    console.warn("[SFInspector] cache index write failed", e);
+  }
+}
+
+export async function removeCacheByPrefix(prefix) {
+  try {
+    await storageRemoveByFullPrefix(CACHE_PREFIX + prefix);
+    let index = await storageGet(CACHE_PREFIX + DESCRIBE_INDEX_KEY);
+    if (Array.isArray(index)) {
+      let filtered = index.filter(item => item && item.key && !item.key.startsWith(prefix));
+      if (filtered.length !== index.length) {
+        await storageSet(CACHE_PREFIX + DESCRIBE_INDEX_KEY, filtered);
+      }
+    }
+  } catch (e) {
+    console.warn("[SFInspector] cache prefix remove failed for " + prefix, e);
   }
 }
 

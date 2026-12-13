@@ -1,4 +1,5 @@
 import {sfConn, apiVersion} from "./inspector.js";
+import {SWR_STALE_MS, getCacheEntry, setCache, setBoundedCache, removeCacheByPrefix} from "./cache.js";
 
 // Inspired by C# System.Linq.Enumerable
 export function Enumerable(iterable) {
@@ -49,6 +50,46 @@ Enumerable.prototype.filter.prototype = Enumerable.prototype;
 Enumerable.prototype.flatMap.prototype = Enumerable.prototype;
 Enumerable.prototype.concat.prototype = Enumerable.prototype;
 
+function getGlobalSignature(globalDescribe) {
+  if (!globalDescribe || !Array.isArray(globalDescribe.sobjects)) {
+    return "";
+  }
+  return globalDescribe.sobjects
+    .map(sobject => `${sobject.name}|${sobject.label || ""}|${(sobject.urls && sobject.urls.describe) || ""}|${sobject.keyPrefix || ""}|${Boolean(sobject.queryable)}`)
+    .join("\n");
+}
+
+function getSobjectSignature(sobjectDescribe) {
+  if (!sobjectDescribe || typeof sobjectDescribe != "object") {
+    return "";
+  }
+  let fields = Array.isArray(sobjectDescribe.fields) ? sobjectDescribe.fields : [];
+  let childRels = Array.isArray(sobjectDescribe.childRelationships) ? sobjectDescribe.childRelationships : [];
+  let fieldSig = fields
+    .map(field => `${field.name}|${field.type || ""}|${field.label || ""}|${Boolean(field.nillable)}|${Boolean(field.updateable)}|${Boolean(field.createable)}`)
+    .join("\n");
+  let childSig = childRels
+    .map(rel => `${rel.relationshipName || ""}|${rel.childSObject || ""}|${rel.field || ""}`)
+    .join("\n");
+  return `${sobjectDescribe.name || ""}|${sobjectDescribe.label || ""}|${fields.length}|${childRels.length}\n${fieldSig}\n--\n${childSig}`;
+}
+
+function applyGlobalDescribe(apiDescribes, res) {
+  let prevSobjects = apiDescribes.sobjects;
+  apiDescribes.global.globalStatus = "ready";
+  apiDescribes.global.globalDescribe = res;
+  let nextSobjects = new Map();
+  for (let sobjectDescribe of res.sobjects) {
+    let key = sobjectDescribe.name.toLowerCase();
+    let existing = prevSobjects && prevSobjects.get(key);
+    nextSobjects.set(key, {
+      global: sobjectDescribe,
+      sobject: existing ? existing.sobject : {sobjectStatus: "pending", sobjectDescribe: null}
+    });
+  }
+  apiDescribes.sobjects = nextSobjects;
+}
+
 // @param didUpdate: A callback function to listen for updates to describe data
 // @param conn: The connection of the org to describe, see createConnection() in inspector.js
 export function DescribeInfo(spinFor, didUpdate, conn = sfConn) {
@@ -59,23 +100,104 @@ export function DescribeInfo(spinFor, didUpdate, conn = sfConn) {
     };
   }
   let sobjectAllDescribes = initialState();
+  let generation = 0;
+  let pendingReloadPromise = null;
+
+  function getOrgHost() {
+    return conn && conn.instanceHostname ? conn.instanceHostname : "";
+  }
+
+  function loadWithSwr({
+    cacheKey,
+    url,
+    isValidData,
+    getSignature,
+    persistCache,
+    onSuccess,
+    onFailure
+  }) {
+    let myGen = generation;
+    let loadFromNetwork = () => {
+      let netPromise = conn.rest(url).then(res => {
+        if (myGen !== generation) {
+          return null;
+        }
+        onSuccess(res, true);
+        if (cacheKey) {
+          return Promise.resolve(persistCache(cacheKey, res)).catch(() => {});
+        }
+        return null;
+      }, () => {
+        if (myGen !== generation) {
+          return;
+        }
+        onFailure();
+      });
+      spinFor(netPromise);
+      return netPromise;
+    };
+
+    if (!cacheKey) {
+      return loadFromNetwork();
+    }
+
+    let reloadWait = pendingReloadPromise || Promise.resolve();
+    return reloadWait
+      .then(() => getCacheEntry(cacheKey, SWR_STALE_MS))
+      .then(cached => {
+        if (myGen !== generation) {
+          return null;
+        }
+        if (cached && cached.data && isValidData(cached.data)) {
+          onSuccess(cached.data, true);
+          if (cached.isStale) {
+            let cachedSig = getSignature(cached.data);
+            conn.rest(url, {logErrors: false}).then(fresh => {
+              if (myGen !== generation || !fresh || !isValidData(fresh)) {
+                return;
+              }
+              Promise.resolve(persistCache(cacheKey, fresh)).catch(() => {});
+              if (getSignature(fresh) !== cachedSig) {
+                onSuccess(fresh, false);
+              }
+            }, () => {
+              // Silently suppress background revalidation failures
+            });
+          }
+          return null;
+        }
+        return loadFromNetwork();
+      }, () => {
+        if (myGen !== generation) {
+          return null;
+        }
+        return loadFromNetwork();
+      });
+  }
+
   function getGlobal(useToolingApi) {
-    let apiDescribes = sobjectAllDescribes[useToolingApi ? "tool" : "data"];
+    let apiTag = useToolingApi ? "tool" : "data";
+    let apiDescribes = sobjectAllDescribes[apiTag];
     if (apiDescribes.global.globalStatus == "pending") {
       apiDescribes.global.globalStatus = "loading";
-      apiDescribes.global.promise = conn.rest(useToolingApi ? "/services/data/v" + apiVersion + "/tooling/sobjects/" : "/services/data/v" + apiVersion + "/sobjects/").then(res => {
-        apiDescribes.global.globalStatus = "ready";
-        apiDescribes.global.globalDescribe = res;
-        apiDescribes.sobjects = new Map();
-        for (let sobjectDescribe of res.sobjects) {
-          apiDescribes.sobjects.set(sobjectDescribe.name.toLowerCase(), {global: sobjectDescribe, sobject: {sobjectStatus: "pending", sobjectDescribe: null}});
+      let orgHost = getOrgHost();
+      let globalKey = orgHost ? "describeGlobal_" + orgHost + "_v" + apiVersion + "_" + apiTag : "";
+      let globalUrl = useToolingApi ? "/services/data/v" + apiVersion + "/tooling/sobjects/" : "/services/data/v" + apiVersion + "/sobjects/";
+      apiDescribes.global.promise = loadWithSwr({
+        cacheKey: globalKey,
+        url: globalUrl,
+        isValidData: data => Array.isArray(data.sobjects),
+        getSignature: getGlobalSignature,
+        persistCache: setCache,
+        onSuccess: res => {
+          applyGlobalDescribe(apiDescribes, res);
+          didUpdate();
+        },
+        onFailure: () => {
+          apiDescribes.global.globalStatus = "loadfailed";
+          didUpdate();
         }
-        didUpdate();
-      }, () => {
-        apiDescribes.global.globalStatus = "loadfailed";
-        didUpdate();
       });
-      spinFor(apiDescribes.global.promise);
     }
     return apiDescribes;
   }
@@ -108,7 +230,12 @@ export function DescribeInfo(spinFor, didUpdate, conn = sfConn) {
         if (onUpdate) {
           if (apiDescribes.global.globalStatus == "loading") {
             //call again once the global describe is loaded, to find the object in it
-            let retry = () => this.describeSobject(useToolingApi, sobjectName, onUpdate);
+            let myGen = generation;
+            let retry = () => {
+              if (myGen === generation) {
+                this.describeSobject(useToolingApi, sobjectName, onUpdate);
+              }
+            };
             apiDescribes.global.promise.then(retry, retry);
           } else {
             onUpdate(null);
@@ -125,26 +252,41 @@ export function DescribeInfo(spinFor, didUpdate, conn = sfConn) {
       }
       if (sobjectInfo.sobject.sobjectStatus == "pending") {
         sobjectInfo.sobject.sobjectStatus = "loading";
-        sobjectInfo.sobject.promise = conn.rest(sobjectInfo.global.urls.describe).then(res => {
-          sobjectInfo.sobject.sobjectStatus = "ready";
-          sobjectInfo.sobject.sobjectDescribe = res;
-          didUpdate();
-          if (onUpdate) {
-            onUpdate(sobjectInfo.sobject.sobjectDescribe);
-          }
-        }, () => {
-          sobjectInfo.sobject.sobjectStatus = "loadfailed";
-          didUpdate();
-          if (onUpdate){
-            onUpdate(null);
+        let orgHost = getOrgHost();
+        let apiTag = useToolingApi ? "tool" : "data";
+        let sobjectKey = orgHost ? "describeSobject_" + orgHost + "_v" + apiVersion + "_" + apiTag + "_" + sobjectName.toLowerCase() : "";
+        sobjectInfo.sobject.promise = loadWithSwr({
+          cacheKey: sobjectKey,
+          url: sobjectInfo.global.urls.describe,
+          isValidData: data => typeof data == "object",
+          getSignature: getSobjectSignature,
+          persistCache: setBoundedCache,
+          onSuccess: (res, isInitial) => {
+            sobjectInfo.sobject.sobjectStatus = "ready";
+            sobjectInfo.sobject.sobjectDescribe = res;
+            didUpdate();
+            if (isInitial && onUpdate) {
+              onUpdate(sobjectInfo.sobject.sobjectDescribe);
+            }
+          },
+          onFailure: () => {
+            sobjectInfo.sobject.sobjectStatus = "loadfailed";
+            didUpdate();
+            if (onUpdate) {
+              onUpdate(null);
+            }
           }
         });
-        spinFor(sobjectInfo.sobject.promise);
       } else if (onUpdate && sobjectInfo.sobject.sobjectStatus == "loading") {
         //describe already requested by another caller: wait for it instead of answering null
-        let notify = () => onUpdate(sobjectInfo.sobject.sobjectDescribe);
+        let myGen = generation;
+        let notify = () => {
+          if (myGen === generation) {
+            onUpdate(sobjectInfo.sobject.sobjectDescribe);
+          }
+        };
         sobjectInfo.sobject.promise.then(notify, notify);
-      } else if (onUpdate){
+      } else if (onUpdate) {
         onUpdate(sobjectInfo.sobject.sobjectDescribe);
       }
       return sobjectInfo.sobject;
@@ -160,7 +302,7 @@ export function DescribeInfo(spinFor, didUpdate, conn = sfConn) {
             return;
           }
           if (!apiDescribes.sobjects) {
-            apiDescribes.global.promise.then(attempt);
+            apiDescribes.global.promise.then(attempt, attempt);
             return;
           }
           let sobjectInfo = apiDescribes.sobjects.get(sobjectName.toLowerCase());
@@ -170,7 +312,7 @@ export function DescribeInfo(spinFor, didUpdate, conn = sfConn) {
           }
           if (sobjectInfo.sobject.sobjectStatus == "pending" || sobjectInfo.sobject.sobjectStatus == "loading") {
             this.describeSobject(useToolingApi, sobjectName);
-            sobjectInfo.sobject.promise.then(attempt);
+            sobjectInfo.sobject.promise.then(attempt, attempt);
             return;
           }
           if (sobjectInfo.sobject.sobjectStatus == "loadfailed") {
@@ -186,7 +328,22 @@ export function DescribeInfo(spinFor, didUpdate, conn = sfConn) {
       });
     },
     reloadAll() {
+      generation++;
       sobjectAllDescribes = initialState();
+      let orgHost = getOrgHost();
+      if (orgHost) {
+        let cleanup = Promise.all([
+          removeCacheByPrefix("describeGlobal_" + orgHost + "_"),
+          removeCacheByPrefix("describeSobject_" + orgHost + "_")
+        ]).catch(() => {});
+        let chained = pendingReloadPromise ? pendingReloadPromise.then(() => cleanup) : cleanup;
+        pendingReloadPromise = chained;
+        chained.then(() => {
+          if (pendingReloadPromise === chained) {
+            pendingReloadPromise = null;
+          }
+        });
+      }
       didUpdate();
     }
   };

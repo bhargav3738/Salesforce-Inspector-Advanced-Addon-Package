@@ -76,11 +76,58 @@ function setupEnvironment() {
   const chromeStorageMock = createMockChromeStorageLocal();
   globalThis.localStorage = localStorageMock;
   globalThis.chrome = {
+    runtime: {},
     storage: {
       local: chromeStorageMock.api
     }
   };
   return {localStorageMock, chromeStorageMock};
+}
+
+let dataLoadModulePromise;
+function loadDataLoadModule() {
+  if (!dataLoadModulePromise) {
+    if (!globalThis.localStorage || !globalThis.chrome) {
+      setupEnvironment();
+    }
+    if (!globalThis.chrome.runtime) {
+      globalThis.chrome.runtime = {};
+    }
+    dataLoadModulePromise = Promise.all([
+      import("../addon/data-load.js"),
+      import("../addon/inspector.js")
+    ]).then(([dataLoad, inspector]) => ({
+      DescribeInfo: dataLoad.DescribeInfo,
+      apiVersion: inspector.apiVersion
+    }));
+  }
+  return dataLoadModulePromise;
+}
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return {promise, resolve, reject};
+}
+
+async function flushMicrotasks(ticks = 10) {
+  for (let i = 0; i < ticks; i++) {
+    await Promise.resolve();
+  }
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Timed out waiting for " + label)), ms);
+    })
+  ]).finally(() => clearTimeout(timer));
 }
 
 test("getCacheEntry returns fresh, stale, and null on TTL expiry", async () => {
@@ -269,4 +316,372 @@ test("setBoundedCache serializes concurrent calls so _describeIndex preserves en
   assert.deepEqual(indexAfterPrefix.map(e => e.key), ["d1"]);
   assert.equal(chromeStorageMock.store.has("sfInspectorCache_c5"), false);
   assert.equal(chromeStorageMock.store.has("sfInspectorCache_d1"), true);
+});
+
+test("DescribeInfo hydrates global & sobject describe from fresh cache without spinFor or REST call", async () => {
+  const {chromeStorageMock} = setupEnvironment();
+  const {DescribeInfo, apiVersion} = await loadDataLoadModule();
+
+  const globalPayload = {
+    sobjects: [
+      {name: "Account", label: "Account", urls: {describe: "/services/data/v" + apiVersion + "/sobjects/Account/describe"}}
+    ]
+  };
+  const accountPayload = {
+    name: "Account",
+    label: "Account",
+    fields: [{name: "Id", type: "id", label: "Account ID"}],
+    childRelationships: []
+  };
+  const freshTs = Date.now() - 30 * 1000;
+  chromeStorageMock.store.set("sfInspectorCache_describeGlobal_org1.my.salesforce.com_v" + apiVersion + "_data", {
+    data: globalPayload,
+    timestamp: freshTs
+  });
+  chromeStorageMock.store.set("sfInspectorCache_describeSobject_org1.my.salesforce.com_v" + apiVersion + "_data_account", {
+    data: accountPayload,
+    timestamp: freshTs
+  });
+
+  let spinCount = 0;
+  let restCalls = 0;
+  let didUpdateCount = 0;
+  const conn = {
+    instanceHostname: "org1.my.salesforce.com",
+    rest: async url => {
+      restCalls++;
+      throw new Error("Unexpected REST call: " + url);
+    }
+  };
+  const describeInfo = DescribeInfo(() => { spinCount++; }, () => { didUpdateCount++; }, conn);
+
+  const resolvedAccount = await describeInfo.describeSobjectPromise(false, "Account");
+  assert.equal(spinCount, 0);
+  assert.equal(restCalls, 0);
+  assert.equal(describeInfo.describeGlobal(false).globalStatus, "ready");
+  assert.equal(describeInfo.describeSobject(false, "Account").sobjectStatus, "ready");
+  assert.deepEqual(resolvedAccount, accountPayload);
+  assert.ok(didUpdateCount >= 2);
+});
+
+test("DescribeInfo stale hit hydrates immediately then silently revalidates only calling didUpdate on diff", async () => {
+  const {chromeStorageMock} = setupEnvironment();
+  const {DescribeInfo, apiVersion} = await loadDataLoadModule();
+
+  const globalUrl = "/services/data/v" + apiVersion + "/sobjects/";
+  const accountUrl = "/services/data/v" + apiVersion + "/sobjects/Account/describe";
+  const staleGlobal = {
+    sobjects: [
+      {name: "Account", label: "Account", urls: {describe: accountUrl}}
+    ]
+  };
+  const staleAccount = {
+    name: "Account",
+    label: "Account",
+    fields: [{name: "Id", type: "id", label: "Account ID"}],
+    childRelationships: []
+  };
+  const staleTs = Date.now() - 10 * 60 * 1000;
+
+  chromeStorageMock.store.set("sfInspectorCache_describeGlobal_org1.my.salesforce.com_v" + apiVersion + "_data", {
+    data: staleGlobal,
+    timestamp: staleTs
+  });
+  chromeStorageMock.store.set("sfInspectorCache_describeSobject_org1.my.salesforce.com_v" + apiVersion + "_data_account", {
+    data: staleAccount,
+    timestamp: staleTs
+  });
+
+  let spinCount = 0;
+  let didUpdateCount = 0;
+  const restCalls = [];
+  const globalDeferred1 = createDeferred();
+  const accountDeferred1 = createDeferred();
+  const conn1 = {
+    instanceHostname: "org1.my.salesforce.com",
+    rest: (url, opts) => {
+      restCalls.push({url, opts});
+      if (url === globalUrl) {
+        return globalDeferred1.promise;
+      }
+      if (url === accountUrl) {
+        return accountDeferred1.promise;
+      }
+      return Promise.reject(new Error("Unexpected URL: " + url));
+    }
+  };
+  const describeInfo1 = DescribeInfo(() => { spinCount++; }, () => { didUpdateCount++; }, conn1);
+
+  const hydrated = await withTimeout(
+    describeInfo1.describeSobjectPromise(false, "Account"),
+    200,
+    "stale cache hydration"
+  );
+  assert.deepEqual(hydrated, staleAccount);
+  assert.equal(spinCount, 0);
+  const updatesAfterHydrate = didUpdateCount;
+  assert.ok(updatesAfterHydrate >= 2);
+  assert.equal(restCalls.length, 2);
+  assert.equal(restCalls[0].opts && restCalls[0].opts.logErrors, false);
+  assert.equal(restCalls[1].opts && restCalls[1].opts.logErrors, false);
+
+  globalDeferred1.resolve(JSON.parse(JSON.stringify(staleGlobal)));
+  accountDeferred1.resolve(JSON.parse(JSON.stringify(staleAccount)));
+  await flushMicrotasks(20);
+  assert.equal(didUpdateCount, updatesAfterHydrate);
+  assert.equal(spinCount, 0);
+
+  // Now verify modified background response updates cache and triggers didUpdate once per diff
+  chromeStorageMock.store.set("sfInspectorCache_describeGlobal_org1.my.salesforce.com_v" + apiVersion + "_data", {
+    data: staleGlobal,
+    timestamp: staleTs
+  });
+  chromeStorageMock.store.set("sfInspectorCache_describeSobject_org1.my.salesforce.com_v" + apiVersion + "_data_account", {
+    data: staleAccount,
+    timestamp: staleTs
+  });
+
+  let spinCount2 = 0;
+  let didUpdateCount2 = 0;
+  const globalDeferred2 = createDeferred();
+  const accountDeferred2 = createDeferred();
+  const conn2 = {
+    instanceHostname: "org1.my.salesforce.com",
+    rest: url => {
+      if (url === globalUrl) {
+        return globalDeferred2.promise;
+      }
+      if (url === accountUrl) {
+        return accountDeferred2.promise;
+      }
+      return Promise.reject(new Error("Unexpected URL: " + url));
+    }
+  };
+  const describeInfo2 = DescribeInfo(() => { spinCount2++; }, () => { didUpdateCount2++; }, conn2);
+  await withTimeout(
+    describeInfo2.describeSobjectPromise(false, "Account"),
+    200,
+    "stale cache hydration"
+  );
+  const hydrateUpdates2 = didUpdateCount2;
+  assert.equal(spinCount2, 0);
+
+  const modifiedGlobal = {
+    sobjects: [
+      {name: "Account", label: "Account", urls: {describe: accountUrl}},
+      {name: "Contact", label: "Contact", urls: {describe: "/services/data/v" + apiVersion + "/sobjects/Contact/describe"}}
+    ]
+  };
+  const modifiedAccount = {
+    name: "Account",
+    label: "Account",
+    fields: [
+      {name: "Id", type: "id", label: "Account ID"},
+      {name: "Name", type: "string", label: "Account Name"}
+    ],
+    childRelationships: []
+  };
+
+  globalDeferred2.resolve(modifiedGlobal);
+  await flushMicrotasks(20);
+  assert.equal(didUpdateCount2, hydrateUpdates2 + 1);
+  assert.equal(describeInfo2.describeGlobal(false).globalDescribe.sobjects.length, 2);
+
+  accountDeferred2.resolve(modifiedAccount);
+  await flushMicrotasks(20);
+  assert.equal(didUpdateCount2, hydrateUpdates2 + 2);
+  assert.equal(describeInfo2.describeSobject(false, "Account").sobjectDescribe.fields.length, 2);
+  assert.equal(
+    chromeStorageMock.store.get("sfInspectorCache_describeGlobal_org1.my.salesforce.com_v" + apiVersion + "_data").data.sobjects.length,
+    2
+  );
+  assert.equal(
+    chromeStorageMock.store.get("sfInspectorCache_describeSobject_org1.my.salesforce.com_v" + apiVersion + "_data_account").data.fields.length,
+    2
+  );
+
+  // Silent suppression when background revalidation fails
+  chromeStorageMock.store.set("sfInspectorCache_describeGlobal_org1.my.salesforce.com_v" + apiVersion + "_data", {
+    data: staleGlobal,
+    timestamp: staleTs
+  });
+  chromeStorageMock.store.set("sfInspectorCache_describeSobject_org1.my.salesforce.com_v" + apiVersion + "_data_account", {
+    data: staleAccount,
+    timestamp: staleTs
+  });
+  let didUpdateCount3 = 0;
+  let spinCount3 = 0;
+  const conn3 = {
+    instanceHostname: "org1.my.salesforce.com",
+    rest: async () => {
+      throw new Error("Network failure during background revalidation");
+    }
+  };
+  const describeInfo3 = DescribeInfo(() => { spinCount3++; }, () => { didUpdateCount3++; }, conn3);
+  await describeInfo3.describeSobjectPromise(false, "Account");
+  const hydrateUpdates3 = didUpdateCount3;
+  await flushMicrotasks(20);
+  assert.equal(spinCount3, 0);
+  assert.equal(didUpdateCount3, hydrateUpdates3);
+  assert.equal(describeInfo3.describeGlobal(false).globalStatus, "ready");
+  assert.equal(describeInfo3.describeSobject(false, "Account").sobjectStatus, "ready");
+});
+
+test("DescribeInfo isolates orgs and skips cache when instanceHostname missing", async () => {
+  const {chromeStorageMock} = setupEnvironment();
+  const {DescribeInfo, apiVersion} = await loadDataLoadModule();
+
+  const org1Global = {
+    sobjects: [{name: "Account", label: "Org1 Account", urls: {describe: "/services/data/v" + apiVersion + "/sobjects/Account/describe"}}]
+  };
+  const org1Account = {name: "Account", label: "Org1 Account", fields: [], childRelationships: []};
+  chromeStorageMock.store.set("sfInspectorCache_describeGlobal_org1.my.salesforce.com_v" + apiVersion + "_data", {
+    data: org1Global,
+    timestamp: Date.now()
+  });
+  chromeStorageMock.store.set("sfInspectorCache_describeSobject_org1.my.salesforce.com_v" + apiVersion + "_data_account", {
+    data: org1Account,
+    timestamp: Date.now()
+  });
+
+  const org2Global = {
+    sobjects: [{name: "Account", label: "Org2 Account", urls: {describe: "/services/data/v" + apiVersion + "/sobjects/Account/describe"}}]
+  };
+  const org2Account = {name: "Account", label: "Org2 Account", fields: [{name: "Id", type: "id", label: "ID"}], childRelationships: []};
+  let org2Spin = 0;
+  let org2Rest = 0;
+  const conn2 = {
+    instanceHostname: "org2.my.salesforce.com",
+    rest: async url => {
+      org2Rest++;
+      return url.endsWith("/sobjects/") ? org2Global : org2Account;
+    }
+  };
+  const describeInfo2 = DescribeInfo(() => { org2Spin++; }, () => {}, conn2);
+  const res2 = await describeInfo2.describeSobjectPromise(false, "Account");
+  assert.deepEqual(res2, org2Account);
+  assert.equal(org2Rest, 2);
+  assert.equal(org2Spin, 2);
+  assert.equal(
+    chromeStorageMock.store.get("sfInspectorCache_describeGlobal_org1.my.salesforce.com_v" + apiVersion + "_data").data.sobjects[0].label,
+    "Org1 Account"
+  );
+  assert.equal(
+    chromeStorageMock.store.get("sfInspectorCache_describeGlobal_org2.my.salesforce.com_v" + apiVersion + "_data").data.sobjects[0].label,
+    "Org2 Account"
+  );
+
+  chromeStorageMock.store.clear();
+  let noHostRest = 0;
+  let noHostSpin = 0;
+  const connNoHost = {
+    rest: async url => {
+      noHostRest++;
+      return url.endsWith("/sobjects/") ? org2Global : org2Account;
+    }
+  };
+  const describeInfoNoHost = DescribeInfo(() => { noHostSpin++; }, () => {}, connNoHost);
+  const resNoHost = await describeInfoNoHost.describeSobjectPromise(false, "Account");
+  assert.deepEqual(resNoHost, org2Account);
+  assert.equal(noHostRest, 2);
+  assert.equal(noHostSpin, 2);
+  assert.equal(chromeStorageMock.store.size, 0);
+});
+
+test("DescribeInfo.reloadAll() clears org cache and invalidates in-flight refreshes", async () => {
+  const {chromeStorageMock} = setupEnvironment();
+  const {DescribeInfo, apiVersion} = await loadDataLoadModule();
+
+  const globalKey = "sfInspectorCache_describeGlobal_org1.my.salesforce.com_v" + apiVersion + "_data";
+  const sobjectKey = "sfInspectorCache_describeSobject_org1.my.salesforce.com_v" + apiVersion + "_data_account";
+  const org2Key = "sfInspectorCache_describeGlobal_org2.my.salesforce.com_v" + apiVersion + "_data";
+  const accountUrl = "/services/data/v" + apiVersion + "/sobjects/Account/describe";
+  const oldGlobal = {sobjects: [{name: "Account", label: "Old", urls: {describe: accountUrl}}]};
+  const oldAccount = {name: "Account", label: "Old Account", fields: [], childRelationships: []};
+  const freshGlobal = {sobjects: [{name: "Account", label: "Fresh", urls: {describe: accountUrl}}]};
+  const freshAccount = {name: "Account", label: "Fresh Account", fields: [{name: "Id", type: "id", label: "Id"}], childRelationships: []};
+
+  chromeStorageMock.store.set(globalKey, {data: oldGlobal, timestamp: Date.now()});
+  chromeStorageMock.store.set(sobjectKey, {data: oldAccount, timestamp: Date.now()});
+  chromeStorageMock.store.set(org2Key, {data: oldGlobal, timestamp: Date.now()});
+  chromeStorageMock.store.set("sfInspectorCache__describeIndex", [
+    {key: "describeSobject_org1.my.salesforce.com_v" + apiVersion + "_data_account", approxBytes: 100, lastAccessed: Date.now()},
+    {key: "describeGlobal_org2.my.salesforce.com_v" + apiVersion + "_data", approxBytes: 100, lastAccessed: Date.now()}
+  ]);
+
+  // Defer the pre-reload cache read so we can call reloadAll() while it is in flight
+  const origGet = chromeStorageMock.api.get;
+  const deferredCacheRead = createDeferred();
+  let interceptFirstGet = true;
+  chromeStorageMock.api.get = async keys => {
+    if (interceptFirstGet && keys === globalKey) {
+      interceptFirstGet = false;
+      await deferredCacheRead.promise;
+    }
+    return origGet(keys);
+  };
+
+  let spinCount = 0;
+  let didUpdateCount = 0;
+  let restCalls = 0;
+  const conn = {
+    instanceHostname: "org1.my.salesforce.com",
+    rest: async url => {
+      restCalls++;
+      return url.endsWith("/sobjects/") ? freshGlobal : freshAccount;
+    }
+  };
+  const describeInfo = DescribeInfo(() => { spinCount++; }, () => { didUpdateCount++; }, conn);
+
+  // Start describeGlobal while cache read is deferred
+  const loadingGlobal = describeInfo.describeGlobal(false);
+  assert.equal(loadingGlobal.globalStatus, "loading");
+
+  // Call reloadAll() before the cache read resolves
+  describeInfo.reloadAll();
+  const updatesAtReload = didUpdateCount;
+
+  // Resolve the old pre-reload deferred cache read; it must be ignored
+  deferredCacheRead.resolve();
+  await flushMicrotasks(20);
+  assert.equal(didUpdateCount, updatesAtReload);
+  assert.equal(restCalls, 0);
+  assert.equal(chromeStorageMock.store.has(globalKey), false);
+  assert.equal(chromeStorageMock.store.has(sobjectKey), false);
+  assert.equal(chromeStorageMock.store.has(org2Key), true);
+
+  // Also test in-flight network promise invalidated by reloadAll()
+  const preReloadRestDeferred = createDeferred();
+  let useDeferredNet = true;
+  const connWithNet = {
+    instanceHostname: "org1.my.salesforce.com",
+    rest: async url => {
+      restCalls++;
+      if (useDeferredNet) {
+        useDeferredNet = false;
+        return preReloadRestDeferred.promise;
+      }
+      return url.endsWith("/sobjects/") ? freshGlobal : freshAccount;
+    }
+  };
+  const describeInfoNet = DescribeInfo(() => { spinCount++; }, () => { didUpdateCount++; }, connWithNet);
+  describeInfoNet.describeGlobal(false);
+  await flushMicrotasks(10);
+  assert.equal(restCalls, 1);
+
+  describeInfoNet.reloadAll();
+  const updatesAfterSecondReload = didUpdateCount;
+  preReloadRestDeferred.resolve(oldGlobal);
+  await flushMicrotasks(20);
+  assert.equal(didUpdateCount, updatesAfterSecondReload);
+  assert.equal(chromeStorageMock.store.has(globalKey), false);
+
+  // Subsequent call fetches fresh data via spinFor
+  const spinBeforeFresh = spinCount;
+  const freshRes = await describeInfoNet.describeSobjectPromise(false, "Account");
+  assert.deepEqual(freshRes, freshAccount);
+  assert.equal(spinCount - spinBeforeFresh, 2);
+  assert.equal(describeInfoNet.describeGlobal(false).globalDescribe.sobjects[0].label, "Fresh");
+  assert.equal(chromeStorageMock.store.has(globalKey), true);
+  assert.equal(chromeStorageMock.store.has(sobjectKey), true);
 });

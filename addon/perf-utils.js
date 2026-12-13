@@ -79,3 +79,76 @@ export async function loadSobjectsWithSWR({
     }
   }
 }
+
+/**
+ * Creates a debouncer that delays invoking `fn` until `delayMs` ms have elapsed
+ * since the last `trigger()` call, with `flush()` for immediate execution and `cancel()`.
+ */
+export function createDebouncer(fn, delayMs) {
+  let timer = null;
+
+  function cancel() {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function trigger(...args) {
+    cancel();
+    timer = setTimeout(() => {
+      timer = null;
+      fn(...args);
+    }, delayMs);
+  }
+
+  function flush(...args) {
+    cancel();
+    fn(...args);
+  }
+
+  return {trigger, flush, cancel};
+}
+
+/**
+ * Creates a leading+trailing throttler: executes the first `trigger()` immediately,
+ * coalesces subsequent calls within `intervalMs` into one trailing call with latest args,
+ * and supports `cancel()` to clear any pending trailing timer and reset `lastRun`.
+ */
+export function createThrottler(fn, intervalMs) {
+  let lastRun = 0;
+  let timer = null;
+  let pendingArgs = null;
+
+  function cancel() {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    pendingArgs = null;
+    lastRun = 0;
+  }
+
+  function trigger(...args) {
+    const now = Date.now();
+    const remaining = lastRun === 0 ? 0 : intervalMs - (now - lastRun);
+    if (remaining <= 0) {
+      cancel();
+      lastRun = now;
+      fn(...args);
+      return;
+    }
+    pendingArgs = args;
+    if (timer === null) {
+      timer = setTimeout(() => {
+        timer = null;
+        const latestArgs = pendingArgs;
+        pendingArgs = null;
+        lastRun = Date.now();
+        fn(...latestArgs);
+      }, remaining);
+    }
+  }
+
+  return {trigger, cancel};
+}

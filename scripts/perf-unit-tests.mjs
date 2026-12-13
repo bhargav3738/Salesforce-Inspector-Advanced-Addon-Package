@@ -8,7 +8,12 @@ import {
   setBoundedCache,
   removeCacheByPrefix
 } from "../addon/cache.js";
-import {getPopupSobjectsSignature, loadSobjectsWithSWR} from "../addon/perf-utils.js";
+import {
+  getPopupSobjectsSignature,
+  loadSobjectsWithSWR,
+  createDebouncer,
+  createThrottler
+} from "../addon/perf-utils.js";
 
 function createMockLocalStorage() {
   const store = new Map();
@@ -960,4 +965,63 @@ test("Popup loadSobjects SWR fetches on cache miss and saves non-empty results",
   assert.equal(setCacheCalls, 0);
   assert.deepEqual(dataCalls, [{list: freshList, meta: {fromCache: false, done: true}}]);
   assert.equal(errorCalls.length, 0);
+});
+
+test("createDebouncer coalesces rapid calls and supports immediate flush on clear", async () => {
+  const calls = [];
+  const debouncer = createDebouncer((...args) => {
+    calls.push(args);
+  }, 80);
+
+  debouncer.trigger("a");
+  debouncer.trigger("ab");
+  debouncer.trigger("abc");
+  assert.equal(calls.length, 0);
+
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(calls.length, 0);
+
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.deepEqual(calls, [["abc"]]);
+
+  debouncer.trigger("x");
+  debouncer.flush("");
+  assert.deepEqual(calls, [["abc"], [""]]);
+
+  await new Promise(resolve => setTimeout(resolve, 110));
+  assert.deepEqual(calls, [["abc"], [""]]);
+
+  debouncer.trigger("y");
+  debouncer.cancel();
+  await new Promise(resolve => setTimeout(resolve, 110));
+  assert.deepEqual(calls, [["abc"], [""]]);
+});
+
+test("createThrottler fires first call immediately, coalesces bursts, and cancels cleanly", async () => {
+  const calls = [];
+  const throttler = createThrottler((...args) => {
+    calls.push(args);
+  }, 100);
+
+  throttler.trigger(1);
+  throttler.trigger(2);
+  throttler.trigger(3);
+  assert.deepEqual(calls, [[1]]);
+
+  await new Promise(resolve => setTimeout(resolve, 140));
+  assert.deepEqual(calls, [[1], [3]]);
+
+  // Fresh window: first trigger fires immediately, second trigger inside window is cancelled
+  await new Promise(resolve => setTimeout(resolve, 120));
+  const freshCalls = [];
+  const throttler2 = createThrottler((...args) => {
+    freshCalls.push(args);
+  }, 100);
+  throttler2.trigger(0);
+  assert.deepEqual(freshCalls, [[0]]);
+  throttler2.trigger(4);
+  throttler2.cancel();
+
+  await new Promise(resolve => setTimeout(resolve, 140));
+  assert.deepEqual(freshCalls, [[0]]);
 });

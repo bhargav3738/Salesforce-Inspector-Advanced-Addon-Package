@@ -9,6 +9,7 @@ import {Editor, EditHistory} from "./editor.js";
 import {ScrollTable, TableModel, RecordTable} from "./record-table.js";
 import {AIAssistant} from "./ai-assistant.js";
 import {parseTransferQuery} from "./transfer-plan.js";
+import {createDebouncer, createThrottler} from "./perf-utils.js";
 
 class Model {
   constructor({sfHost, args}) {
@@ -81,6 +82,10 @@ class Model {
     this.resultsFilter = "";
     this.resultsFilterOperator = "contains";
     this.resultsFilterField = "";
+    this.resultsFilterDebouncer = createDebouncer(value => {
+      this.applyResultsFilter(value);
+    }, 150);
+    this.activeBatchThrottler = null;
     this.displayPerformance = localStorage.getItem("displayQueryPerformance") !== "false"; // default to true
     this.autoSelectFirstSuggestion = localStorage.getItem("autoSelectFirstSuggestion") === "true"; // default to false
     this.performancePoints = [];
@@ -148,14 +153,26 @@ class Model {
   updatedExportedData() {
     this.resultTableCallback(this.exportedData);
   }
-  setResultsFilter(value) {
-    this.resultsFilter = value;
+  applyResultsFilter(value) {
     if (this.exportedData == null) {
       return;
     }
     // Recalculate visibility
-    this.exportedData.updateVisibility({field: this.resultsFilterField, operator: this.resultsFilterOperator, value: this.resultsFilter});
+    this.exportedData.updateVisibility({field: this.resultsFilterField, operator: this.resultsFilterOperator, value});
     this.updatedExportedData();
+    this.didUpdate();
+  }
+  setResultsFilter(value, {immediate = true} = {}) {
+    this.resultsFilter = value;
+    if (this.exportedData == null) {
+      this.resultsFilterDebouncer.cancel();
+      return;
+    }
+    if (immediate || !value) {
+      this.resultsFilterDebouncer.flush(value);
+    } else {
+      this.resultsFilterDebouncer.trigger(value);
+    }
   }
   setQueryName(value) {
     this.queryName = value;
@@ -2486,6 +2503,12 @@ class Model {
   doExport() {
     let vm = this; // eslint-disable-line consistent-this
 
+    if (vm.activeBatchThrottler) {
+      vm.activeBatchThrottler.cancel();
+      vm.activeBatchThrottler = null;
+    }
+    vm.resultsFilterDebouncer.cancel();
+
     // Handle Bulk API separately
     if (vm.apiType === "bulk") {
       vm.doBulkExport();
@@ -2506,7 +2529,23 @@ class Model {
     let graphqlErrors = [];
     vm.exportStopped = false;
     vm.columnIndex = this.extractColumnFromQuery(query);
+    const throttledBatchRefresh = createThrottler(() => {
+      if (!vm.isWorking) {
+        return;
+      }
+      vm.markPerf();
+      vm.updatedExportedData();
+      vm.didUpdate();
+    }, 200);
+    vm.activeBatchThrottler = throttledBatchRefresh;
+    function cancelBatchThrottler() {
+      throttledBatchRefresh.cancel();
+      if (vm.activeBatchThrottler === throttledBatchRefresh) {
+        vm.activeBatchThrottler = null;
+      }
+    }
     function onError(error) {
+      cancelBatchThrottler();
       console.error(error);
       if (error && error.name == "Unauthorized") {
         let rootEl = document.getElementById("insext");
@@ -2584,9 +2623,7 @@ class Model {
           vm.exportStatus = `Exporting... Completed ${recs} of ${total} record${s(total)}.`;
           vm.exportError = null;
           vm.exportedData = exportedData;
-          vm.markPerf();
-          vm.updatedExportedData();
-          vm.didUpdate();
+          throttledBatchRefresh.trigger();
           return pr;
         }
         if (batchInfo && batchInfo.index < batchInfo.count - 1 && !stopped) {
@@ -2595,14 +2632,13 @@ class Model {
           vm.exportStatus = `Exporting... Completed batch ${batchInfo.index + 1} of ${batchInfo.count}, ${recs} record${s(recs)}.`;
           vm.exportError = null;
           vm.exportedData = exportedData;
-          vm.markPerf();
-          vm.updatedExportedData();
-          vm.didUpdate();
+          throttledBatchRefresh.trigger();
           return null;
         }
         //save query with comments
         vm.queryHistory.add({query: queryText, useToolingApi: exportedData.isTooling, apiType: vm.apiType});
         if (recs == 0) {
+          cancelBatchThrottler();
           vm.isWorking = false;
           vm.exportStatus = "No data exported." + (total > 0 ? ` ${total} record${s(total)}.` : "");
           vm.exportError = null;
@@ -2611,6 +2647,7 @@ class Model {
           vm.updatedExportedData();
           return null;
         }
+        cancelBatchThrottler();
         vm.isWorking = false;
         vm.exportStatus = `Exported ${recs}${recs !== total ? (" of " + total) : ""} record${s(recs)}`
           + (stopped ? ". Stopped." : "")
@@ -2624,6 +2661,7 @@ class Model {
         if (err.name != "SalesforceRestError") {
           throw err; // not a SalesforceRestError
         }
+        cancelBatchThrottler();
         let recs = exportedData.records.length;
         let total = exportedData.totalSize;
         if (total != -1) {
@@ -2646,6 +2684,7 @@ class Model {
     }
     if (vm.variableData && vm.variableData.length > 0) {
       if (vm.batchSizeError()) {
+        cancelBatchThrottler();
         vm.isWorking = false;
         vm.exportStatus = "Error";
         vm.exportError = "Batch size: " + vm.batchSizeError();
@@ -2730,6 +2769,11 @@ class Model {
   stopExport() {
     //checked between pages and batches: aborting only cancels the request in progress
     this.exportStopped = true;
+    if (this.activeBatchThrottler) {
+      this.activeBatchThrottler.cancel();
+      this.activeBatchThrottler = null;
+    }
+    this.resultsFilterDebouncer.cancel();
     if (this.bulkPollInterval) {
       clearInterval(this.bulkPollInterval);
       this.bulkPollInterval = null;
@@ -3135,6 +3179,66 @@ class Model {
 
 let h = React.createElement;
 
+class QueryLabelInput extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = {
+      value: props.value || ""
+    };
+    this.onChange = this.onChange.bind(this);
+  }
+  componentWillReceiveProps(nextProps) {
+    if (nextProps.value !== this.props.value && nextProps.value !== this.state.value) {
+      this.setState({value: nextProps.value || ""});
+    }
+  }
+  onChange(e) {
+    const value = e.target.value;
+    this.setState({value});
+    this.props.onChange(value);
+  }
+  render() {
+    return h("input", {
+      placeholder: "Query Label",
+      type: "save",
+      className: "text-control save-control",
+      value: this.state.value,
+      onChange: this.onChange
+    });
+  }
+}
+
+class FilterResultsInput extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = {
+      value: props.value || ""
+    };
+    this.onInput = this.onInput.bind(this);
+  }
+  componentWillReceiveProps(nextProps) {
+    if (nextProps.value !== this.props.value && nextProps.value !== this.state.value) {
+      this.setState({value: nextProps.value || ""});
+    }
+  }
+  onInput(e) {
+    const value = e.target.value;
+    this.setState({value});
+    this.props.onFilterChange(value);
+  }
+  render() {
+    return h("input", {
+      placeholder: "Filter Results",
+      type: "search",
+      className: "text-control search-control",
+      value: this.state.value,
+      onInput: this.onInput,
+      onFocus: this.props.onFocus,
+      onBlur: this.props.onBlur
+    });
+  }
+}
+
 class App extends React.Component {
   constructor(props) {
     super(props);
@@ -3325,15 +3429,13 @@ class App extends React.Component {
     model.downloadBulkResults();
     model.didUpdate();
   }
-  onResultsFilterInput(e) {
+  onResultsFilterInput(value) {
     let {model} = this.props;
-    model.setResultsFilter(e.target.value);
-    model.didUpdate();
+    model.setResultsFilter(value, {immediate: false});
   }
-  onSetQueryName(e) {
+  onSetQueryName(value) {
     let {model} = this.props;
-    model.setQueryName(e.target.value);
-    model.didUpdate();
+    model.setQueryName(value);
   }
   onStopExport() {
     let {model} = this.props;
@@ -3381,14 +3483,22 @@ class App extends React.Component {
     let {model} = this.props;
     model.resultsFilterField = e.target.value;
     model.resultsFilterOperator = "contains";
-    model.setResultsFilter(model.resultsFilter);
-    model.didUpdate();
+    if (model.exportedData == null) {
+      model.resultsFilterDebouncer.cancel();
+      model.didUpdate();
+      return;
+    }
+    model.setResultsFilter(model.resultsFilter, {immediate: true});
   }
   onSearchSelectOperator(e) {
     let {model} = this.props;
     model.resultsFilterOperator = e.target.value;
-    model.setResultsFilter(model.resultsFilter);
-    model.didUpdate();
+    if (model.exportedData == null) {
+      model.resultsFilterDebouncer.cancel();
+      model.didUpdate();
+      return;
+    }
+    model.setResultsFilter(model.resultsFilter, {immediate: true});
   }
   onClickSuggestion(e, r, ri) {
     let {model} = this.props;
@@ -3501,7 +3611,7 @@ class App extends React.Component {
           h(HistoryBox, {title: "History", didUpdate: model.didUpdate.bind(model), suggestions: historyList.filter(h => !h.favorite), onSelect: this.onSelectQuery, onUpdate: this.onUpdateHistoryItem, onDelete: this.onDeleteHistoryItem}),
           h(HistoryBox, {title: "Favorite", didUpdate: model.didUpdate.bind(model), suggestions: historyList.filter(h => h.favorite), onSelect: this.onSelectQuery, onUpdate: this.onUpdateHistoryItem, onDelete: this.onDeleteHistoryItem}),
           h("div", {className: "button-group"},
-            h("input", {placeholder: "Query Label", type: "save", className: "text-control save-control", value: model.queryName, onChange: this.onSetQueryName}),
+            h(QueryLabelInput, {value: model.queryName, onChange: this.onSetQueryName}),
             h("button", {onClick: this.onAddToHistory, title: "Add query to saved history"}, this.state.querySaved ? "Saved ✓" : "Save Query")
           ),
           h("div", {className: "query-options"},
@@ -3600,7 +3710,12 @@ class App extends React.Component {
                 // h("option", {value: "<"}, "<")
               )
             ) : null,
-            h("input", {placeholder: "Filter Results", type: "search", className: "text-control search-control", value: resultFilterValue, onInput: this.onResultsFilterInput, onFocus: this.onSearchFocus, onBlur: this.onSearchBlur})
+            h(FilterResultsInput, {
+              value: resultFilterValue,
+              onFilterChange: this.onResultsFilterInput,
+              onFocus: this.onSearchFocus,
+              onBlur: this.onSearchBlur
+            })
           ),
           h("span", {className: "result-status flex-right"},
             h("span", {}, model.exportStatus),

@@ -229,3 +229,44 @@ test("removeCacheByPrefix deletes matching cache entries and updates describe in
   assert.equal(localStorageMock.getItem("sfInspectorCache_globalDescribe_orgA_ls"), null);
   assert.notEqual(localStorageMock.getItem("sfInspectorCache_globalDescribe_orgB_ls"), null);
 });
+
+test("setBoundedCache serializes concurrent calls so _describeIndex preserves entries and stays bounded", async () => {
+  const {chromeStorageMock} = setupEnvironment();
+  const origGet = chromeStorageMock.api.get;
+  const origSet = chromeStorageMock.api.set;
+
+  chromeStorageMock.api.get = async keys => {
+    await new Promise(resolve => setTimeout(resolve, 5));
+    return origGet(keys);
+  };
+  chromeStorageMock.api.set = async items => {
+    await new Promise(resolve => setTimeout(resolve, 5));
+    return origSet(items);
+  };
+
+  await Promise.all([
+    setBoundedCache("c1", {name: "Account"}, {maxEntries: 3}),
+    setBoundedCache("c2", {name: "Contact"}, {maxEntries: 3}),
+    setBoundedCache("c3", {name: "Opportunity"}, {maxEntries: 3}),
+    setBoundedCache("c4", {name: "Case"}, {maxEntries: 3})
+  ]);
+
+  const index = chromeStorageMock.store.get("sfInspectorCache__describeIndex");
+  assert.equal(index.length, 3);
+  assert.deepEqual(index.map(e => e.key), ["c2", "c3", "c4"]);
+  assert.equal(chromeStorageMock.store.has("sfInspectorCache_c1"), false);
+  assert.equal(chromeStorageMock.store.has("sfInspectorCache_c2"), true);
+  assert.equal(chromeStorageMock.store.has("sfInspectorCache_c3"), true);
+  assert.equal(chromeStorageMock.store.has("sfInspectorCache_c4"), true);
+
+  await Promise.all([
+    setBoundedCache("c5", {name: "Lead"}, {maxEntries: 3}),
+    removeCacheByPrefix("c"),
+    setBoundedCache("d1", {name: "Task"}, {maxEntries: 3})
+  ]);
+
+  const indexAfterPrefix = chromeStorageMock.store.get("sfInspectorCache__describeIndex");
+  assert.deepEqual(indexAfterPrefix.map(e => e.key), ["d1"]);
+  assert.equal(chromeStorageMock.store.has("sfInspectorCache_c5"), false);
+  assert.equal(chromeStorageMock.store.has("sfInspectorCache_d1"), true);
+});

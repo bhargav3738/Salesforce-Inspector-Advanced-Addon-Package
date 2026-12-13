@@ -143,6 +143,14 @@ export async function removeCache(key) {
   }
 }
 
+let boundedCacheQueue = Promise.resolve();
+
+function withBoundedCacheLock(fn) {
+  let run = boundedCacheQueue.then(fn, fn);
+  boundedCacheQueue = run.catch(() => {});
+  return run;
+}
+
 // Writes `data` under `key` while bounding the LRU set tracked in `_describeIndex`
 // by entry count and total approximate UTF-16 byte size, surviving storage quota errors.
 export async function setBoundedCache(key, data, {maxEntries = 25, maxBytes = 4 * 1024 * 1024} = {}) {
@@ -153,79 +161,85 @@ export async function setBoundedCache(key, data, {maxEntries = 25, maxBytes = 4 
     return;
   }
 
-  let index;
-  try {
-    index = await storageGet(CACHE_PREFIX + DESCRIBE_INDEX_KEY);
-  } catch (e) {
-    index = [];
-  }
-  if (!Array.isArray(index)) {
-    index = [];
-  }
-  index = index.filter(item => item && item.key !== key);
-  let totalBytes = index.reduce((sum, item) => sum + (item.approxBytes || 0), 0);
+  await withBoundedCacheLock(async () => {
+    let index;
+    try {
+      index = await storageGet(CACHE_PREFIX + DESCRIBE_INDEX_KEY);
+    } catch (e) {
+      index = [];
+    }
+    if (!Array.isArray(index)) {
+      index = [];
+    }
+    index = index.filter(item => item && item.key !== key);
+    let totalBytes = index.reduce((sum, item) => sum + (item.approxBytes || 0), 0);
 
-  while (index.length > 0 && (index.length >= maxEntries || totalBytes + approxBytes > maxBytes)) {
-    let evicted = index.shift();
-    totalBytes -= evicted.approxBytes || 0;
-    await removeCache(evicted.key);
-  }
-  if (maxEntries <= 0) {
+    while (index.length > 0 && (index.length >= maxEntries || totalBytes + approxBytes > maxBytes)) {
+      let evicted = index.shift();
+      totalBytes -= evicted.approxBytes || 0;
+      await removeCache(evicted.key);
+    }
+    if (maxEntries <= 0) {
+      try {
+        await storageSet(CACHE_PREFIX + DESCRIBE_INDEX_KEY, index);
+      } catch (e) {
+        console.warn("[SFInspector] cache index write failed", e);
+      }
+      return;
+    }
+
+    let now = Date.now();
+    let entry = {data, timestamp: now};
+    let wroteData = false;
+    try {
+      await storageSet(CACHE_PREFIX + key, entry);
+      wroteData = true;
+    } catch (e) {
+      if (index.length > 0) {
+        let oldest = index.shift();
+        await removeCache(oldest.key);
+        try {
+          await storageSet(CACHE_PREFIX + key, entry);
+          wroteData = true;
+        } catch (retryErr) {
+          console.warn("[SFInspector] bounded cache write failed after eviction for " + key, retryErr);
+        }
+      } else {
+        console.warn("[SFInspector] bounded cache write failed for " + key, e);
+      }
+    }
+
+    if (wroteData) {
+      index.push({key, approxBytes, lastAccessed: now});
+    }
     try {
       await storageSet(CACHE_PREFIX + DESCRIBE_INDEX_KEY, index);
     } catch (e) {
       console.warn("[SFInspector] cache index write failed", e);
     }
-    return;
-  }
-
-  let now = Date.now();
-  let entry = {data, timestamp: now};
-  let wroteData = false;
-  try {
-    await storageSet(CACHE_PREFIX + key, entry);
-    wroteData = true;
-  } catch (e) {
-    if (index.length > 0) {
-      let oldest = index.shift();
-      await removeCache(oldest.key);
-      try {
-        await storageSet(CACHE_PREFIX + key, entry);
-        wroteData = true;
-      } catch (retryErr) {
-        console.warn("[SFInspector] bounded cache write failed after eviction for " + key, retryErr);
-      }
-    } else {
-      console.warn("[SFInspector] bounded cache write failed for " + key, e);
-    }
-  }
-
-  if (wroteData) {
-    index.push({key, approxBytes, lastAccessed: now});
-  }
-  try {
-    await storageSet(CACHE_PREFIX + DESCRIBE_INDEX_KEY, index);
-  } catch (e) {
-    console.warn("[SFInspector] cache index write failed", e);
-  }
+  });
 }
 
 export async function removeCacheByPrefix(prefix) {
-  try {
-    await storageRemoveByFullPrefix(CACHE_PREFIX + prefix);
-    let index = await storageGet(CACHE_PREFIX + DESCRIBE_INDEX_KEY);
-    if (Array.isArray(index)) {
-      let filtered = index.filter(item => item && item.key && !item.key.startsWith(prefix));
-      if (filtered.length !== index.length) {
-        await storageSet(CACHE_PREFIX + DESCRIBE_INDEX_KEY, filtered);
+  await withBoundedCacheLock(async () => {
+    try {
+      await storageRemoveByFullPrefix(CACHE_PREFIX + prefix);
+      let index = await storageGet(CACHE_PREFIX + DESCRIBE_INDEX_KEY);
+      if (Array.isArray(index)) {
+        let filtered = index.filter(item => item && item.key && !item.key.startsWith(prefix));
+        if (filtered.length !== index.length) {
+          await storageSet(CACHE_PREFIX + DESCRIBE_INDEX_KEY, filtered);
+        }
       }
+    } catch (e) {
+      console.warn("[SFInspector] cache prefix remove failed for " + prefix, e);
     }
-  } catch (e) {
-    console.warn("[SFInspector] cache prefix remove failed for " + prefix, e);
-  }
+  });
 }
 
 // Clears every cache entry, for every org, regardless of which backend stored it.
 export async function clearAllCache() {
-  await storageRemoveAllCacheKeys();
+  await withBoundedCacheLock(async () => {
+    await storageRemoveAllCacheKeys();
+  });
 }

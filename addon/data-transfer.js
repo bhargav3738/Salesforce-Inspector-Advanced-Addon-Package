@@ -6,7 +6,7 @@ import {DescribeInfo, copyToClipboard} from "./data-load.js";
 import {HistoryBox} from "./history-box.js";
 import {knownHosts} from "./known-hosts.js";
 import {createImportArgs, soapImport} from "./import-engine.js";
-import {DEFAULT_EXCLUDED_FIELDS, relationshipKey, listChildRelationships, copyableFields, sentFields, objectSkipReason, insertionOrder, lookupKey, buildSobject, buildDeferredUpdate, externalLinks, linkedRecordsToCopy, upsertKeyOptions, matchFieldOptions, matchByExternalId, rememberIds} from "./transfer-plan.js";
+import {defaultExcludedFields, relationshipKey, listChildRelationships, copyableFields, sentFields, objectSkipReason, insertionOrder, lookupKey, buildSobject, buildDeferredUpdate, externalLinks, linkedRecordsToCopy, upsertKeyOptions, matchFieldOptions, matchByExternalId, rememberIds, extractErrorFields} from "./transfer-plan.js";
 
 function sameRelationship(a, b) {
   return relationshipKey(a) == relationshipKey(b) && (!a.field || !b.field || a.field == b.field);
@@ -67,6 +67,7 @@ class Model {
     this.showAllRelationships = new Set(); // sobjects listing their technical relationships too
     this.fieldsSobject = ""; // object of the open fields panel
     this.fieldsFilter = "";
+    this.hideUnavailableFields = true;
     // Ids of the selected records, before loading their fields
     this.childIdCache = new Map(); // relationship key to Map of parent Id to child Ids
     this.relationshipErrors = new Map(); // relationship key to query error
@@ -184,7 +185,7 @@ class Model {
   }
 
   excluded(sobject) {
-    return this.excludedFields[sobject] || DEFAULT_EXCLUDED_FIELDS[sobject] || [];
+    return this.excludedFields[sobject] || defaultExcludedFields(sobject);
   }
 
   fieldInfos(sobject) {
@@ -585,7 +586,12 @@ class Model {
         if (!node) {
           this.setStatus(`Describing ${sobject}`);
           let sourceDescribe = await this.sourceDescribeInfo.describeSobjectPromise(false, sobject);
-          let targetDescribe = await this.target.describeInfo.describeSobjectPromise(false, sobject).catch(() => null);
+          let targetDescribe = await this.target.describeInfo.describeSobjectPromise(false, sobject).catch(err => {
+            if (err && err.name == "SalesforceRestError" && Array.isArray(err.detail) && err.detail[0] && err.detail[0].errorCode == "NOT_FOUND") {
+              return null;
+            }
+            throw err;
+          });
           let fieldInfos = this.buildFieldInfos(sobject, sourceDescribe, targetDescribe);
           let skipReason = objectSkipReason(targetDescribe, fieldInfos);
           let fields = skipReason ? [] : sentFields(fieldInfos, this.excluded(sobject));
@@ -628,6 +634,14 @@ class Model {
       let {order, deferred} = insertionOrder(copied);
       for (let node of copied) {
         node.deferred = deferred.get(node.sobject);
+        // Deferred lookups are written in a second-pass update: omit optional ones that are not updateable in the target org
+        for (let fieldName of [...node.deferred]) {
+          let fieldInfo = node.fields.find(f => f.name == fieldName);
+          if (fieldInfo && fieldInfo.insertOnly && !fieldInfo.required) {
+            node.deferred.delete(fieldName);
+            node.fields = node.fields.filter(f => f.name != fieldName);
+          }
+        }
       }
       let previousCount = this.mode == "updatePrevious" ? await this.findPreviousCopies(copied) : 0;
       let matchedIds = await this.matchLinks(links);
@@ -1023,6 +1037,58 @@ class Model {
     }), BATCH_CONCURRENCY);
   }
 
+  failingFieldSuggestions() {
+    if (!this.plan) {
+      return [];
+    }
+    let byObject = new Map();
+    for (let {node, record} of this.allRecords()) {
+      if (record.status != "Failed" && !record.linkError) {
+        continue;
+      }
+      let errText = [record.error, record.linkError].filter(Boolean).join(" ");
+      let fields = extractErrorFields(errText, node.fields);
+      if (fields.length == 0) {
+        continue;
+      }
+      if (!byObject.has(node.sobject)) {
+        byObject.set(node.sobject, new Set());
+      }
+      let set = byObject.get(node.sobject);
+      for (let name of fields) {
+        set.add(name);
+      }
+    }
+    return [...byObject.entries()].map(([sobject, fieldSet]) => ({sobject, fields: [...fieldSet]}));
+  }
+
+  async excludeFailingFieldsAndRetry() {
+    let suggestions = this.failingFieldSuggestions();
+    if (suggestions.length == 0) {
+      return;
+    }
+    for (let {sobject, fields} of suggestions) {
+      let current = new Set(this.excluded(sobject));
+      for (let name of fields) {
+        current.add(name);
+      }
+      this.excludedFields[sobject] = [...current];
+      let node = this.planNodes().find(n => n.sobject == sobject);
+      if (node) {
+        node.fields = node.fields.filter(f => f.locked || !current.has(f.name));
+        for (let record of node.records.values()) {
+          if (record.pendingFields && record.pendingFields.length > 0) {
+            record.pendingFields = record.pendingFields.filter(name => !current.has(name));
+            if (record.linkError && record.pendingFields.length == 0) {
+              record.linkError = "";
+            }
+          }
+        }
+      }
+    }
+    await this.doTransfer();
+  }
+
   copyResults() {
     let rows = [["Object", "Source Id", "Target Id", "Status", "Action", "Error"]];
     for (let {node, record} of this.allRecords()) {
@@ -1270,7 +1336,10 @@ class FieldsPanel extends React.Component {
   visibleFields() {
     let {model} = this.props;
     let filter = model.fieldsFilter.trim().toLowerCase();
-    return (model.fieldInfos(model.fieldsSobject) || []).filter(field => !filter || (field.name + " " + field.label + " " + field.type).toLowerCase().includes(filter));
+    return (model.fieldInfos(model.fieldsSobject) || []).filter(field =>
+      (!model.hideUnavailableFields || field.status == "copy")
+      && (!filter || (field.name + " " + field.label + " " + field.type).toLowerCase().includes(filter))
+    );
   }
   onFilterChange(e) {
     let {model} = this.props;
@@ -1280,9 +1349,9 @@ class FieldsPanel extends React.Component {
   onAllNoneChange(e) {
     let {model} = this.props;
     if (e.target.checked) {
-      model.setFieldExcluded(model.fieldsSobject, this.visibleFields().map(field => field.name), false);
+      model.setFieldExcluded(model.fieldsSobject, this.visibleFields().filter(field => field.status == "copy" && !field.locked).map(field => field.name), false);
     } else {
-      model.setFieldExcluded(model.fieldsSobject, this.visibleFields().filter(field => !field.locked).map(field => field.name), true);
+      model.setFieldExcluded(model.fieldsSobject, this.visibleFields().filter(field => field.status == "copy" && !field.locked).map(field => field.name), true);
     }
     model.didUpdate();
   }
@@ -1294,6 +1363,9 @@ class FieldsPanel extends React.Component {
   render() {
     let {model} = this.props;
     let sobject = model.fieldsSobject;
+    let allFields = model.fieldInfos(sobject) || [];
+    let unavailableCount = allFields.filter(field => field.status != "copy").length;
+    let targetWaiting = Boolean(model.target && model.targetDescribe(sobject) === undefined);
     let excluded = model.excluded(sobject);
     let fields = this.visibleFields();
     let toggleable = fields.filter(field => field.status == "copy" && !field.locked);
@@ -1302,7 +1374,13 @@ class FieldsPanel extends React.Component {
       h("div", {className: "area-header flex-wrapper"},
         h("h1", {}, "Fields of " + sobject),
         h("input", {type: "search", placeholder: "Filter fields", value: model.fieldsFilter, onChange: this.onFilterChange}),
-        model.targetDescribe(sobject) === undefined ? h("span", {className: "tree-detail"}, model.target ? "Loading the target org fields…" : "Choose the target sandbox to see which fields it has") : null,
+        h("label", {className: "tree-label", title: "Hide fields that are missing, not createable, or not updateable in the target org"},
+          h("input", {type: "checkbox", checked: model.hideUnavailableFields, onChange: e => { model.hideUnavailableFields = e.target.checked; model.didUpdate(); }}),
+          unavailableCount > 0 ? `Hide ${unavailableCount} non-writeable` : "Hide non-writeable"
+        ),
+        targetWaiting ? h("span", {className: "tree-detail"}, "Loading the target org fields…")
+        : !model.target ? h("span", {className: "tree-warning"}, "Choose a target sandbox first to filter out non-writeable sandbox fields.")
+        : null,
         h("div", {className: "flex-right"}, h("button", {onClick: this.onCloseClick}, "Close"))
       ),
       h("table", {className: "transfer-table"},
@@ -1311,26 +1389,46 @@ class FieldsPanel extends React.Component {
             type: "checkbox",
             checked: toggleable.length > 0 && selectedCount == toggleable.length,
             ref: el => { if (el) { el.indeterminate = selectedCount > 0 && selectedCount < toggleable.length; } },
-            disabled: model.isWorking || toggleable.length == 0,
+            disabled: model.isWorking || targetWaiting || toggleable.length == 0,
             title: "Select all / none of the listed fields",
             onChange: this.onAllNoneChange
           })),
-          ["Field", "Label", "Type", ""].map((title, i) => h("th", {key: i}, title))
+          ["Field", "Label", "Type", "Notes"].map((title, i) => h("th", {key: i}, title))
         )),
         h("tbody", {}, fields.map(field => {
           let available = field.status == "copy";
+          let checked = available && (field.locked || !excluded.includes(field.name));
+          let notes = [];
+          if (field.isKey) {
+            notes.push("matches the records already in the sandbox");
+          } else if (field.locked) {
+            notes.push("links the record to its parent");
+          } else if (field.reason) {
+            notes.push(field.reason);
+          }
+          if (field.required) {
+            notes.push("required");
+          }
+          if (field.unique) {
+            notes.push("unique");
+          }
+          if (field.audit) {
+            notes.push("audit field (off by default)");
+          } else if (field.insertOnly && !field.reason) {
+            notes.push("insert-only");
+          }
           return h("tr", {key: field.name, className: available ? "" : "tree-row-disabled"},
             h("td", {}, h("input", {
               type: "checkbox",
-              checked: available && (field.locked || !excluded.includes(field.name)),
-              disabled: model.isWorking || !available || field.locked,
+              checked,
+              disabled: model.isWorking || targetWaiting || !available || field.locked,
               title: field.isKey ? "Matches the records already in the sandbox (Match by)" : field.locked ? "Links the record to its parent" : "",
               onChange: e => { model.setFieldExcluded(sobject, [field.name], !e.target.checked); model.didUpdate(); }
             })),
             h("td", {}, field.name),
             h("td", {}, field.label),
             h("td", {}, field.type + (field.type == "reference" ? " (" + field.referenceTo.join(", ") + ")" : "")),
-            h("td", {}, field.isKey ? "matches the records already in the sandbox" : field.locked ? "links the record to its parent" : field.reason)
+            h("td", {}, notes.join(" · "))
           );
         }))
       )
@@ -1356,6 +1454,7 @@ class App extends React.Component {
     this.onLoadClick = this.onLoadClick.bind(this);
     this.onTransferClick = this.onTransferClick.bind(this);
     this.onRetryFailedClick = this.onRetryFailedClick.bind(this);
+    this.onExcludeFailingRetryClick = this.onExcludeFailingRetryClick.bind(this);
     this.onConfirmYesClick = this.onConfirmYesClick.bind(this);
     this.onConfirmNoClick = this.onConfirmNoClick.bind(this);
     this.onCancelClick = this.onCancelClick.bind(this);
@@ -1447,6 +1546,10 @@ class App extends React.Component {
   onRetryFailedClick() {
     let {model} = this.props;
     model.doTransfer();
+  }
+  onExcludeFailingRetryClick() {
+    let {model} = this.props;
+    model.excludeFailingFieldsAndRetry();
   }
   onTransferClick() {
     let {model} = this.props;
@@ -1555,6 +1658,9 @@ class App extends React.Component {
             let name = "choice-" + link.sobject + "-" + link.field;
             let matchFields = model.matchFieldChoices(link);
             let matchField = model.lookupMatchFields[key] || "";
+            let node = plan.nodes.find(n => n.sobject == link.sobject);
+            let fieldMeta = node && node.fields.find(f => f.name == link.field);
+            let isRequiredClear = Boolean(fieldMeta && fieldMeta.required && choice == "clear");
             return h("tr", {key: name},
               h("td", {}, link.sobject + "." + link.field),
               h("td", {title: link.sampleIds.join(", ") + (link.distinctCount > link.sampleIds.length ? ", …" : "")}, "→ " + link.distinctCount + " " + link.referenceTo.join(" / ")),
@@ -1570,7 +1676,8 @@ class App extends React.Component {
                 ) : null,
                 choice == "match" && !model.planStale && link.matchField == matchField && matchField
                   ? h("span", {className: link.matchedCount < link.distinctCount ? "tree-warning" : "tree-detail"}, ` ${link.matchedCount}/${link.distinctCount} found in the sandbox`)
-                  : null
+                  : null,
+                isRequiredClear ? h("span", {className: "tree-warning"}, " Required field — choose Copy them, Keep Id, or Match") : null
               )
             );
           }),
@@ -1673,6 +1780,14 @@ class App extends React.Component {
           h("button", {onClick: this.onLoadClick, disabled: !model.canLoad(), className: plan && !model.planStale ? "" : "highlighted", title: model.target ? "Query the checked fields of the selected records" : "Choose the target sandbox first"}, "Load records"),
           h("button", {onClick: this.onTransferClick, disabled: !plan || model.planStale || model.isWorking || model.hasRun() || copyCount == 0, className: plan && !model.planStale ? "highlighted" : ""}, `Copy ${plan ? copyCount + " " : ""}records`),
           h("button", {onClick: this.onRetryFailedClick, disabled: !plan || model.isWorking || !model.hasRun() || model.retryableCount() == 0, title: "Copy again the records which failed, were left by Stop, or were skipped because their parent failed, e.g. after fixing a validation rule in the sandbox"}, "Retry Failed"),
+          (() => {
+            let suggestions = model.hasRun() && !model.isWorking ? model.failingFieldSuggestions() : [];
+            if (suggestions.length == 0) {
+              return null;
+            }
+            let summary = suggestions.map(({sobject, fields}) => `${sobject}: ${fields.join(", ")}`).join("; ");
+            return h("button", {onClick: this.onExcludeFailingRetryClick, title: `Uncheck non-locked failing field(s) (${summary}) and retry failed records`}, `Exclude failing fields & Retry (${suggestions.reduce((n, s) => n + s.fields.length, 0)})`);
+          })(),
           h("button", {onClick: this.onCancelClick, disabled: !model.isWorking || model.cancelRequested, className: "cancel-btn"}, "Stop"),
           h("button", {onClick: this.onCopyResultsClick, disabled: !model.hasRun(), title: "Copy the source and target Id, status and error of every record, for pasting into Excel"}, "Copy Results"),
           plan && plan.previousCount > 0 ? h("span", {className: "transfer-status"}, `${plan.previousCount} previous copies found, they are updated`) : null,

@@ -2,7 +2,7 @@
 export async function dataTransferTest(test) {
   console.log("TEST data-transfer");
   let {assertEquals} = test;
-  let {listChildRelationships, copyableFields, sentFields, objectSkipReason, insertionOrder, idType, keepsReference, lookupValue, buildSobject, buildDeferredUpdate, externalLinks, parseTransferQuery, relationshipKey, linkedRecordsToCopy, upsertKeyOptions, matchFieldOptions, matchByExternalId, rememberIds} = await import("./transfer-plan.js");
+  let {listChildRelationships, copyableFields, sentFields, objectSkipReason, insertionOrder, idType, keepsReference, lookupValue, buildSobject, buildDeferredUpdate, externalLinks, parseTransferQuery, relationshipKey, linkedRecordsToCopy, upsertKeyOptions, matchFieldOptions, matchByExternalId, rememberIds, defaultExcludedFields, extractErrorFields} = await import("./transfer-plan.js");
 
   function thrownMessage(fn) {
     try {
@@ -240,4 +240,54 @@ export async function dataTransferTest(test) {
   assertEquals({sobject: "Lead", filter: "", relationships: []}, parseTransferQuery("SELECT Id FROM Lead LIMIT 5"));
   assertEquals({sobject: "Case", filter: "Subject = 'It\\'s (broken)'", relationships: []}, parseTransferQuery("SELECT Id FROM Case WHERE Subject = 'It\\'s (broken)'"));
   assertEquals(null, parseTransferQuery("FIND {Acme} RETURNING Account"));
+
+  // Default excluded fields cover audit fields and known insert conflicts
+  assertEquals(["TotalPrice", "CreatedById", "CreatedDate", "LastModifiedById", "LastModifiedDate"], defaultExcludedFields("OpportunityLineItem"));
+  assertEquals(["CreatedById", "CreatedDate", "LastModifiedById", "LastModifiedDate"], defaultExcludedFields("Account"));
+
+  // Extra writability checks: deprecated, type mismatch, deferred non-updateable, and insert-only Master-Detail parent in update mode
+  let srcExtra = {
+    name: "Child__c",
+    fields: [
+      lookup("Parent__c", ["Account"], {updateable: false}),
+      field("Legacy__c", "string", {deprecatedAndHidden: true}),
+      field("ChangedType__c", "string"),
+      lookup("SelfRef__c", ["Child__c"], {updateable: false}),
+      field("ExtKey__c", "string", {unique: true})
+    ]
+  };
+  let tgtExtra = {
+    name: "Child__c",
+    createable: true,
+    fields: [
+      lookup("Parent__c", ["Account"], {updateable: false}),
+      field("Legacy__c", "string", {deprecatedAndHidden: true}),
+      field("ChangedType__c", "double"),
+      lookup("SelfRef__c", ["Child__c"], {updateable: false}),
+      field("ExtKey__c", "string", {unique: true})
+    ]
+  };
+  let extraCreate = copyableFields(srcExtra, tgtExtra, {parentFields: ["Parent__c"], deferredFields: ["SelfRef__c"]});
+  assertEquals([
+    ["Parent__c", "copy", "", true],
+    ["Legacy__c", "unavailable", "deprecated field", false],
+    ["ChangedType__c", "unavailable", "type mismatch (string -> double)", false],
+    ["SelfRef__c", "unavailable", "not updateable for deferred lookup", true],
+    ["ExtKey__c", "copy", "", false]
+  ], extraCreate.map(f => [f.name, f.status, f.reason, f.insertOnly]));
+  assertEquals(true, extraCreate.find(f => f.name == "ExtKey__c").unique);
+  // In update mode, a locked insert-only parent Master-Detail link stays copyable for new records, and is omitted when updating existing ones
+  let extraUpdate = copyableFields(srcExtra, tgtExtra, {mode: "update", parentFields: ["Parent__c"]});
+  assertEquals("copy", extraUpdate.find(f => f.name == "Parent__c").status);
+  assertEquals("", objectSkipReason(tgtExtra, extraUpdate));
+  let updateChildNode = {sobject: "Child__c", deferred: new Set(), fields: sentFields(extraUpdate)};
+  let updateChildCtx = {idMap: new Map([["001A", "001NEWA"]]), sourceIds: new Set(["001A"]), keyPrefixes, lookupChoices: {}};
+  assertEquals({sobject: {"$xsi:type": "Child__c", fieldsToNull: ["ExtKey__c"], Id: "a00OLD"}, pendingFields: []},
+    buildSobject(updateChildNode, {values: {Parent__c: "001A", ExtKey__c: null}}, updateChildCtx, {targetId: "a00OLD"}));
+  assertEquals({sobject: {"$xsi:type": "Child__c", Parent__c: "001NEWA", ExtKey__c: "K1"}, pendingFields: []},
+    buildSobject(updateChildNode, {values: {Parent__c: "001A", ExtKey__c: "K1"}}, updateChildCtx));
+
+  // Extract failing non-locked fields from Salesforce errors
+  assertEquals(["CreatedDate", "Foo__c"],
+    extractErrorFields("Unable to create/update fields: CreatedDate, Foo__c. Check permissions. [Parent__c]", [{name: "Parent__c", locked: true}, {name: "CreatedDate"}, {name: "Foo__c"}, {name: "Foo__c_Extra"}]));
 }

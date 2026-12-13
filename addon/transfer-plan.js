@@ -7,9 +7,22 @@ export const KEPT_REFERENCE_TYPES = ["User", "Group", "RecordType", "Profile", "
 const TECHNICAL_SUFFIXES = ["History", "Share", "Feed", "ChangeEvent", "__hd", "__Tag", "__History", "__Share", "__Feed"];
 const TECHNICAL_OBJECTS = ["ProcessInstance", "AttachedContentDocument", "CombinedAttachment", "NoteAndAttachment", "OpenActivity", "ActivityHistory"];
 
+// Audit fields are skipped by default because Salesforce rejects them unless "Set Audit Fields upon Record Creation" is enabled
+export const DEFAULT_EXCLUDED_COMMON_FIELDS = ["CreatedById", "CreatedDate", "LastModifiedById", "LastModifiedDate"];
+const AUDIT_FIELD_SET = new Set(DEFAULT_EXCLUDED_COMMON_FIELDS.map(name => name.toLowerCase()));
+
 // Fields unchecked by default, when no saved choice exists
-// OpportunityLineItem: Salesforce rejects UnitPrice and TotalPrice together
-export const DEFAULT_EXCLUDED_FIELDS = {OpportunityLineItem: ["TotalPrice"]};
+// Line items: Salesforce rejects UnitPrice and TotalPrice together; Lead conversion fields are read-only at create
+export const DEFAULT_EXCLUDED_FIELDS = {
+  OpportunityLineItem: ["TotalPrice"],
+  QuoteLineItem: ["TotalPrice"],
+  OrderItem: ["TotalPrice"],
+  Lead: ["ConvertedAccountId", "ConvertedContactId", "ConvertedOpportunityId", "IsConverted"]
+};
+
+export function defaultExcludedFields(sobject) {
+  return (DEFAULT_EXCLUDED_FIELDS[sobject] || []).concat(DEFAULT_EXCLUDED_COMMON_FIELDS);
+}
 
 function findField(describe, name) {
   let lowerName = name.toLowerCase();
@@ -50,27 +63,37 @@ export function listChildRelationships(sourceDescribe, globalDescribe, {showAll 
 
 // Fields of an object which can be copied from the source org to the target org.
 // Fields not createable in the source org (Id, system fields, formulas, auto-numbers) are not listed.
-// @param mode: "create", or "update" which also needs updateable fields
+// @param mode: "create", or "update" which also needs updateable fields (except insert-only parent Master-Detail links)
 // @param parentFields: the fields linking the records to their parent, always copied (locked)
-// @returns [{name, label, type, referenceTo, nillable, required, locked, status: "copy" | "unavailable", reason}]
-export function copyableFields(sourceDescribe, targetDescribe, {mode = "create", parentFields = []} = {}) {
+// @param deferredFields: lookups set in a second pass via update, which must also be updateable
+// @returns [{name, label, type, referenceTo, nillable, required, locked, unique, audit, insertOnly, status: "copy" | "unavailable", reason}]
+export function copyableFields(sourceDescribe, targetDescribe, {mode = "create", parentFields = [], deferredFields = []} = {}) {
   let lowerParentFields = parentFields.map(name => name.toLowerCase());
+  let lowerDeferredFields = deferredFields.map(name => name.toLowerCase());
   let result = [];
   for (let field of sourceDescribe.fields) {
     if (field.name == "Id" || !field.createable) {
       continue;
     }
     let targetField = targetDescribe ? findField(targetDescribe, field.name) : null;
+    let locked = lowerParentFields.includes(field.name.toLowerCase());
+    let deferred = lowerDeferredFields.includes(field.name.toLowerCase());
     let reason = "";
     if (field.type == "address" || field.type == "location") {
       reason = "compound field, its components are copied";
     } else if (field.type == "base64") {
       reason = "binary fields are not supported";
+    } else if (field.deprecatedAndHidden || (targetField && targetField.deprecatedAndHidden)) {
+      reason = "deprecated field";
     } else if (targetDescribe && !targetField) {
       reason = "not in the target org";
     } else if (targetField && !targetField.createable) {
       reason = "not createable in the target org";
-    } else if (targetField && mode == "update" && !targetField.updateable) {
+    } else if (targetField && field.type && targetField.type && field.type != targetField.type) {
+      reason = `type mismatch (${field.type} -> ${targetField.type})`;
+    } else if (targetField && deferred && !targetField.updateable) {
+      reason = "not updateable for deferred lookup";
+    } else if (targetField && mode == "update" && !targetField.updateable && !locked) {
       reason = "not updateable in the target org";
     }
     let describe = targetField || field;
@@ -81,7 +104,10 @@ export function copyableFields(sourceDescribe, targetDescribe, {mode = "create",
       referenceTo: field.referenceTo || [],
       nillable: describe.nillable !== false,
       required: describe.nillable === false && !describe.defaultedOnCreate && field.type != "boolean",
-      locked: lowerParentFields.includes(field.name.toLowerCase()),
+      locked,
+      unique: Boolean(describe.unique),
+      audit: AUDIT_FIELD_SET.has(field.name.toLowerCase()),
+      insertOnly: Boolean(describe.createable && describe.updateable === false),
       status: reason ? "unavailable" : "copy",
       reason
     });
@@ -241,6 +267,9 @@ export function buildSobject(node, record, ctx, {targetId = null, upsertKey = nu
   }
   let pendingFields = [];
   for (let field of node.fields) {
+    if ((targetId || upsertKey) && field.insertOnly && field.name != upsertKey) {
+      continue;
+    }
     let sourceValue = record.values[field.name];
     let value;
     if (field.type == "reference") {
@@ -481,4 +510,28 @@ export function parseTransferQuery(soql) {
     i = close;
   }
   return {sobject, filter, relationships};
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Extracts non-locked candidate field names mentioned in a Salesforce SOAP/REST error message
+// (e.g. "[TotalPrice]", "bad field names on insert/update call: Foo__c, Bar__c", or "Unable to create/update fields: CreatedDate").
+export function extractErrorFields(errorText, candidateFields) {
+  if (!errorText || !candidateFields || candidateFields.length == 0) {
+    return [];
+  }
+  let text = String(errorText);
+  let matched = [];
+  for (let field of candidateFields) {
+    if (!field || field.locked || !field.name) {
+      continue;
+    }
+    let pattern = new RegExp(`(?:^|[^A-Za-z0-9_])${escapeRegExp(field.name)}(?:[^A-Za-z0-9_]|$)`, "i");
+    if (pattern.test(text)) {
+      matched.push(field.name);
+    }
+  }
+  return matched;
 }

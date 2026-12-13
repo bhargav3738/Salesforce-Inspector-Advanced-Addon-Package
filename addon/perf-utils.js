@@ -161,3 +161,43 @@ export function syncControlledInputState(nextPropValue, currentStateValue) {
   const nextValue = nextPropValue || "";
   return nextValue !== currentStateValue ? nextValue : null;
 }
+
+/**
+ * Validates whether `value` is a syntactically valid 15-character alphanumeric
+ * or 18-character checksummed Salesforce record ID.
+ */
+export function isSalesforceId(value) {
+  if (typeof value != "string") {
+    return false;
+  }
+  if (value.startsWith("000")) {
+    return false;
+  }
+  if (/^[a-zA-Z0-9]{18}$/.test(value)) {
+    let checksum = "";
+    for (let chunk = 0; chunk < 3; chunk++) {
+      let bits = 0;
+      for (let i = 0; i < 5; i++) {
+        let c = value[(chunk * 5) + i];
+        if (c >= "A" && c <= "Z") {
+          bits += 1 << i;
+        }
+      }
+      checksum += "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"[bits];
+    }
+    return value.substring(15) == checksum;
+  }
+  return /^[a-zA-Z0-9]{15}$/.test(value);
+}
+
+/**
+ * Builds the default Data Export SOQL query for `contextSobject`, appending a
+ * `WHERE Id = '...'` filter only when `contextRecordId` is a valid Salesforce ID.
+ */
+export function buildContextExportQuery(contextSobject, contextRecordId) {
+  let query = "SELECT Id FROM " + contextSobject;
+  if (contextRecordId && isSalesforceId(contextRecordId)) {
+    query += " WHERE Id = '" + contextRecordId.replace(/([\\'])/g, "\\$1") + "'";
+  }
+  return query;
+}

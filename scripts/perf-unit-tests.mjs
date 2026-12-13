@@ -13,7 +13,9 @@ import {
   loadSobjectsWithSWR,
   createDebouncer,
   createThrottler,
-  syncControlledInputState
+  syncControlledInputState,
+  isSalesforceId,
+  buildContextExportQuery
 } from "../addon/perf-utils.js";
 
 function createMockLocalStorage() {
@@ -1107,4 +1109,22 @@ test("syncControlledInputState resets stale typed state even when nextPropValue 
 
   // Syncs when incoming prop has a new non-empty value
   assert.equal(syncControlledInputState("Name contains foo", "foo"), "Name contains foo");
+});
+
+test("isSalesforceId and buildContextExportQuery reject 15-character custom object API names", () => {
+  assert.equal(isSalesforceId("Job_Postings__c"), false);
+  assert.equal(isSalesforceId("foofoofoofoofoo"), true);
+  assert.equal(isSalesforceId("001i0000007BlV0"), true);
+  assert.equal(isSalesforceId("006fj000009I1fAAAS"), true);
+  assert.equal(isSalesforceId("006fj000009I1fAAAA"), false);
+  assert.equal(isSalesforceId("000000000000000"), false);
+
+  assert.equal(
+    buildContextExportQuery("Job_Postings__c", "Job_Postings__c"),
+    "SELECT Id FROM Job_Postings__c"
+  );
+  assert.equal(
+    buildContextExportQuery("Opportunity", "006fj000009I1fAAAS"),
+    "SELECT Id FROM Opportunity WHERE Id = '006fj000009I1fAAAS'"
+  );
 });

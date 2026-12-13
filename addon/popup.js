@@ -5,7 +5,7 @@ import {getAllFieldSetupLinks} from "./setup-links.js";
 import {setupLinks} from "./links.js";
 import {AIAssistant} from "./ai-assistant.js";
 import {SWR_STALE_MS, getCache, getCacheEntry, setCache} from "./cache.js";
-import {loadSobjectsWithSWR} from "./perf-utils.js";
+import {loadSobjectsWithSWR, isSalesforceId, buildContextExportQuery} from "./perf-utils.js";
 
 let h = React.createElement;
 
@@ -215,11 +215,8 @@ class App extends React.PureComponent {
     importArg.set("host", sfHost);
     limitsArg.set("host", sfHost);
     if (e.contextSobject && localStorage.getItem("useSObjectContextOnDataImportLink") !== "false") {
-      let query = "SELECT Id FROM " + e.contextSobject;
-      if (e.contextRecordId && (e.contextRecordId.length == 15 || e.contextRecordId.length == 18)) {
-        query += " WHERE Id = '" + e.contextRecordId.replace(/([\\'])/g, "\\$1") + "'";
-      }
-      if (e.contextSobject == "Report") {
+      let query = buildContextExportQuery(e.contextSobject, e.contextRecordId);
+      if (e.contextSobject == "Report" && isSalesforceId(e.contextRecordId)) {
         let report = await sfConn.rest("/services/data/v" + apiVersion + "/analytics/reports/" + e.contextRecordId.replace(/([\\'])/g, "\\$1") + "/describe", {});
         let objects = report.reportTypeMetadata?.apiCustomReportTypeDetail?.objects;
         if (objects && objects.length) {
@@ -3425,31 +3422,6 @@ class Autocomplete extends React.PureComponent {
       )
     );
   }
-}
-
-// 15 chars: the 6th char is reserved and always "0"; 18 chars: the last 3 chars must be the case-safe checksum of the first 15
-function isSalesforceId(value) {
-  if (typeof value != "string") {
-    return false;
-  }
-  if (value.startsWith("000")) {
-    return false;
-  }
-  if (/^[a-zA-Z0-9]{18}$/.test(value)) {
-    let checksum = "";
-    for (let chunk = 0; chunk < 3; chunk++) {
-      let bits = 0;
-      for (let i = 0; i < 5; i++) {
-        let c = value[(chunk * 5) + i];
-        if (c >= "A" && c <= "Z") {
-          bits += 1 << i;
-        }
-      }
-      checksum += "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"[bits];
-    }
-    return value.substring(15) == checksum;
-  }
-  return /^[a-zA-Z0-9]{15}$/.test(value);
 }
 
 // Rules are host independent: the extension only runs on Salesforce domains, and those keep changing

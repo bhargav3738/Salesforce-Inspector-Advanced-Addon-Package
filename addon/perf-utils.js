@@ -152,3 +152,12 @@ export function createThrottler(fn, intervalMs) {
 
   return {trigger, cancel};
 }
+
+/**
+ * Returns the next input state value when `nextPropValue` (normalized to string)
+ * differs from `currentStateValue`, or `null` when no state update is needed.
+ */
+export function syncControlledInputState(nextPropValue, currentStateValue) {
+  const nextValue = nextPropValue || "";
+  return nextValue !== currentStateValue ? nextValue : null;
+}

@@ -12,7 +12,8 @@ import {
   getPopupSobjectsSignature,
   loadSobjectsWithSWR,
   createDebouncer,
-  createThrottler
+  createThrottler,
+  syncControlledInputState
 } from "../addon/perf-utils.js";
 
 function createMockLocalStorage() {
@@ -1024,4 +1025,20 @@ test("createThrottler fires first call immediately, coalesces bursts, and cancel
 
   await new Promise(resolve => setTimeout(resolve, 140));
   assert.deepEqual(freshCalls, [[0]]);
+});
+
+test("syncControlledInputState resets stale typed state even when nextPropValue matches previous prop", () => {
+  // User typed "foo" locally (state.value = "foo") without parent re-rendering (props.value stayed ""),
+  // then model reset to "" (nextProps.value = "") and parent re-rendered.
+  assert.equal(syncControlledInputState("", "foo"), "");
+  assert.equal(syncControlledInputState(undefined, "foo"), "");
+  assert.equal(syncControlledInputState(null, "foo"), "");
+
+  // No-op when incoming prop already matches local state
+  assert.equal(syncControlledInputState("foo", "foo"), null);
+  assert.equal(syncControlledInputState("", ""), null);
+  assert.equal(syncControlledInputState(undefined, ""), null);
+
+  // Syncs when incoming prop has a new non-empty value
+  assert.equal(syncControlledInputState("Name contains foo", "foo"), "Name contains foo");
 });

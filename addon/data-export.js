@@ -9,7 +9,7 @@ import {Editor, EditHistory} from "./editor.js";
 import {ScrollTable, TableModel, RecordTable} from "./record-table.js";
 import {AIAssistant} from "./ai-assistant.js";
 import {parseTransferQuery} from "./transfer-plan.js";
-import {createDebouncer, createThrottler} from "./perf-utils.js";
+import {createDebouncer, createThrottler, syncControlledInputState} from "./perf-utils.js";
 
 class Model {
   constructor({sfHost, args}) {
@@ -3188,8 +3188,9 @@ class QueryLabelInput extends React.Component {
     this.onChange = this.onChange.bind(this);
   }
   componentWillReceiveProps(nextProps) {
-    if (nextProps.value !== this.props.value && nextProps.value !== this.state.value) {
-      this.setState({value: nextProps.value || ""});
+    const nextValue = syncControlledInputState(nextProps.value, this.state.value);
+    if (nextValue !== null) {
+      this.setState({value: nextValue});
     }
   }
   onChange(e) {
@@ -3217,8 +3218,9 @@ class FilterResultsInput extends React.Component {
     this.onInput = this.onInput.bind(this);
   }
   componentWillReceiveProps(nextProps) {
-    if (nextProps.value !== this.props.value && nextProps.value !== this.state.value) {
-      this.setState({value: nextProps.value || ""});
+    const nextValue = syncControlledInputState(nextProps.value, this.state.value);
+    if (nextValue !== null) {
+      this.setState({value: nextValue});
     }
   }
   onInput(e) {

@@ -404,6 +404,20 @@ export async function dataImportTest(test) {
   importModel = result.model;
   assertEquals("Tooling", importModel.apiType);
 
+  // Insert from data-export with UTF-8 characters and explicit action=create
+  let utf8Csv = "\"Name\",\"Number__c\"\r\n\"Café — 日本語\",\"42\"";
+  let utf8Bytes = new TextEncoder().encode(utf8Csv);
+  let utf8Binary = Array.from(utf8Bytes, b => String.fromCharCode(b)).join("");
+  args = new URLSearchParams();
+  args.set("data", window.btoa(utf8Binary));
+  args.set("sobject", "Inspector_Test__c");
+  args.set("action", "create");
+
+  result = await loadPage("data-import.html", args);
+  importModel = result.model;
+  assertEquals("Inspector_Test__c", importModel.importType);
+  assertEquals("create", importModel.importAction);
+  assertEquals([["Café — 日本語", "42"]], importModel.importData.importTable.data);
 
   // Big result
   // TODO Write test for clipboard copy

@@ -317,3 +317,20 @@ export async function copyToClipboard(value, html = null) {
   }
 }
 
+// Encode a UTF-8 string as base64 without exceeding call-stack limits on large payloads.
+export function encodeBase64Utf8(text) {
+  const bytes = new TextEncoder().encode(text);
+  const chunkSize = 0x8000;
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return window.btoa(chunks.join(""));
+}
+
+// Decode a base64 string as UTF-8 (compatible with legacy ASCII btoa payloads).
+export function decodeBase64Utf8(base64) {
+  const binary = window.atob(base64);
+  const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}

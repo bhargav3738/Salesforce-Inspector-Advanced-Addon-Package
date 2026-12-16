@@ -3,7 +3,7 @@ import {sfConn, apiVersion} from "./inspector.js";
 import {PageHeader} from "./page-header.js";
 /* global initButton */
 import {csvParse} from "./csv-parse.js";
-import {DescribeInfo, copyToClipboard, tableToHtml} from "./data-load.js";
+import {DescribeInfo, copyToClipboard, decodeBase64Utf8, tableToHtml} from "./data-load.js";
 import {ScrollTable, TableModel} from "./record-table.js";
 import {createImportArgs, importActionLabel, soapImport} from "./import-engine.js";
 class Model {
@@ -73,7 +73,7 @@ class Model {
       if (!/^[A-Za-z0-9+/=]+$/.test(base64Data)) {
         throw new Error("Invalid base64 data");
       }
-      let data = atob(base64Data);
+      let data = decodeBase64Utf8(base64Data);
       this.dataFormat = "csv";
       this.setData(data);
       this.updateAvailableActions();

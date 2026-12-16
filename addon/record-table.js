@@ -688,7 +688,31 @@ export class TableModel {
     return color;
   }
   doSaveAll(){
-    if (!this.options.localEditOnly && !this.hasIdColumn()) {
+    if (this.options.localEditOnly) {
+      // Do not PATCH the records, just keep the edited values in the local grid (and in the underlying data, e.g. for import).
+      let renderedRowsByRef = new Map(this.rows.map(r => [r.ref, r]));
+      this.editedRows.forEach((cellMap, tableRow) => {
+        if (!cellMap.values().some(cell => cell.dataEditValue != null)) {
+          return;
+        }
+        let row = renderedRowsByRef.get(tableRow);
+        if (row) {
+          row.cells.filter(c => c.dataEditValue != null).forEach(c => {
+            this.writeEditedValueToData(tableRow, c.idx, c.dataEditValue);
+            this.clearCellEditState(c, c.dataEditValue);
+          });
+        }
+        cellMap.forEach((cell, cellIdx) => {
+          if (cell.dataEditValue != null) {
+            this.writeEditedValueToData(tableRow, cellIdx, cell.dataEditValue);
+            this.clearCellEditState(cell, cell.dataEditValue);
+          }
+        });
+      });
+      this.didUpdate();
+      return;
+    }
+    if (!this.hasIdColumn()) {
       return;
     }
     let cnt = this.editedRows.size;
@@ -707,28 +731,6 @@ export class TableModel {
           record[this.data.table[0][cellIdx]] = cell.dataEditValue;
         }
       });
-      if (this.options.localEditOnly) {
-        // Do not PATCH the records, just keep the edited values in the local grid (and in the underlying data, e.g. for import).
-        let row = this.rows.find(r => r.ref === tableRow);
-        if (row) {
-          row.cells.filter(c => c.dataEditValue !== null).forEach(c => {
-            c.label = c.dataEditValue;
-            this.writeEditedValueToData(tableRow, c.idx, c.dataEditValue);
-            c.dataEditValue = null;
-            c.isEditing = false;
-          });
-        }
-        cellMap.forEach((cell, cellIdx) => {
-          cell.label = cell.dataEditValue;
-          this.writeEditedValueToData(tableRow, cellIdx, cell.dataEditValue);
-          cell.dataEditValue = null;
-          cell.isEditing = false;
-        });
-        if (cnt == 0) {
-          this.didUpdate();
-        }
-        return;
-      }
       let recordUrl;
       let firstCell = tableRow[0];
       if (typeof firstCell == "object" && firstCell != null && firstCell.attributes && firstCell.attributes.url) {
@@ -737,17 +739,15 @@ export class TableModel {
       sfConn.rest(recordUrl, {method: "PATCH", body: record, headers: this.headerCallout}).then(() => {
         // Resolved at callback time: the grid may have been sorted or scrolled during the PATCH
         let row = this.rows.find(r => r.ref === tableRow);
-        row?.cells.filter(c => c.dataEditValue !== null).forEach(c => {
-          c.label = c.dataEditValue;
+        row?.cells.filter(c => c.dataEditValue != null).forEach(c => {
           this.writeEditedValueToData(tableRow, c.idx, c.dataEditValue);
-          c.dataEditValue = null;
-          c.isEditing = false;
+          this.clearCellEditState(c, c.dataEditValue);
         });
         cellMap.forEach((cell, cellIdx) => {
-          cell.label = cell.dataEditValue;
-          this.writeEditedValueToData(tableRow, cellIdx, cell.dataEditValue);
-          cell.dataEditValue = null;
-          cell.isEditing = false;
+          if (cell.dataEditValue != null) {
+            this.writeEditedValueToData(tableRow, cellIdx, cell.dataEditValue);
+            this.clearCellEditState(cell, cell.dataEditValue);
+          }
         });
         //TODO reset height and width of cell
         if (cnt == 0) {
@@ -773,7 +773,7 @@ export class TableModel {
     }
     let suffix = "";
     let header = "\"Id\"";
-    row.cells.filter(c => c.dataEditValue !== undefined).forEach((c) => {
+    row.cells.filter(c => c.dataEditValue != null).forEach((c) => {
       suffix += `${separator}"${c.dataEditValue}"`;
       header += `${separator}"${this.data.table[0][c.idx]}"`;
     });
@@ -851,7 +851,7 @@ export class TableModel {
     }
     let row = this.rows[rowId];
     let record = {};
-    row.cells.filter(c => c.dataEditValue !== undefined).forEach(c => {
+    row.cells.filter(c => c.dataEditValue != null).forEach(c => {
       record[this.data.table[0][c.idx]] = c.dataEditValue;
     });
     let recordUrl;
@@ -890,30 +890,43 @@ export class TableModel {
       tableRow[cellIdx] = value;
     }
   }
+  commitCellEdit(tableRow, cellIdx, cell, allowWrite) {
+    let newValue = cell.dataEditValue;
+    let changed = cell.isDirty || newValue !== cell.label;
+    let shouldWrite = changed || allowWrite;
+    if (shouldWrite) {
+      this.writeEditedValueToData(tableRow, cellIdx, newValue);
+    }
+    this.clearCellEditState(cell, shouldWrite ? newValue : undefined);
+    return changed;
+  }
   /** Flushes any open editedRows cells into data.table for local insert handoff. */
   commitPendingLocalEdits() {
     let committed = false;
+    let clearedAny = false;
+    let allowWrite = this.hasIdColumn() || this.options.localEditOnly;
     let renderedRowsByRef = new Map(this.rows.map(r => [r.ref, r]));
     this.editedRows.forEach((cellMap, tableRow) => {
       let renderedRow = renderedRowsByRef.get(tableRow);
       cellMap.forEach((cell, cellIdx) => {
         if (cell.dataEditValue != null) {
           let newValue = cell.dataEditValue;
-          let shouldWrite = cell.isDirty || newValue !== cell.label || this.hasIdColumn() || this.options.localEditOnly;
-          if (shouldWrite) {
-            this.writeEditedValueToData(tableRow, cellIdx, newValue);
-          }
-          this.clearCellEditState(cell, shouldWrite ? newValue : undefined);
+          let changed = this.commitCellEdit(tableRow, cellIdx, cell, allowWrite);
           if (renderedRow) {
             let renderedCell = renderedRow.cells.find(rc => rc.idx === cellIdx);
-            this.clearCellEditState(renderedCell, shouldWrite ? newValue : undefined);
+            this.clearCellEditState(renderedCell, (changed || allowWrite) ? newValue : undefined);
           }
-          committed = true;
+          clearedAny = true;
+          if (changed) {
+            committed = true;
+          }
         }
       });
     });
     if (committed) {
       this.hasLocalEdits = true;
+    }
+    if (clearedAny) {
       this.didUpdate();
     }
     return committed;
@@ -926,25 +939,17 @@ export class TableModel {
     let committed = false;
     let allowWrite = this.hasIdColumn() || this.options.localEditOnly;
     row.cells.filter(c => c.dataEditValue != null).forEach(c => {
-      let newValue = c.dataEditValue;
-      let shouldWrite = c.isDirty || newValue !== c.label || allowWrite;
-      if (shouldWrite) {
-        this.writeEditedValueToData(row.ref, c.idx, newValue);
+      if (this.commitCellEdit(row.ref, c.idx, c, allowWrite)) {
+        committed = true;
       }
-      this.clearCellEditState(c, shouldWrite ? newValue : undefined);
-      committed = true;
     });
     let rowEditedCells = this.editedRows.get(row.ref);
     if (rowEditedCells) {
       rowEditedCells.forEach((cell, cellIdx) => {
         if (cell.dataEditValue != null) {
-          let newValue = cell.dataEditValue;
-          let shouldWrite = cell.isDirty || newValue !== cell.label || allowWrite;
-          if (shouldWrite) {
-            this.writeEditedValueToData(row.ref, cellIdx, newValue);
+          if (this.commitCellEdit(row.ref, cellIdx, cell, allowWrite)) {
+            committed = true;
           }
-          this.clearCellEditState(cell, shouldWrite ? newValue : undefined);
-          committed = true;
         } else if (cell.isEditing || cell.isDirty) {
           this.clearCellEditState(cell);
         }

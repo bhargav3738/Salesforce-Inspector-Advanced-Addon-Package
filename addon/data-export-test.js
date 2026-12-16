@@ -749,6 +749,20 @@ export async function dataExportTest(test) {
   assertEquals("cloned", noIdTable.table[1][1]);
   assertEquals("999.99", noIdTable.table[1][2]);
 
+  // Untouched open edits exit edit mode without marking hasLocalEdits or returning true
+  let noopModel = new TableModel(vm.sfHost, () => {}, {allowEditWithoutId: true});
+  noopModel.dataChange(noIdTable);
+  noopModel.header = [{name: "Name", idx: 1, id: 0}, {name: "Number__c", idx: 2, id: 1}];
+  noopModel.rows = [{id: 0, idx: 1, ref: noIdTable.table[1], cells: [{id: 0, idx: 1, label: "cloned"}, {id: 1, idx: 2, label: "999.99"}]}];
+  noopModel.editCell(0, 0);
+  assert(!noopModel.commitPendingLocalEdits(), "commitPendingLocalEdits should return false when open cell was not modified");
+  assert(!noopModel.hasLocalEdits, "hasLocalEdits should stay false when open cell was not modified");
+  assert(!noopModel.hasPendingEdits(), "commitPendingLocalEdits should still clear untouched open cell");
+  noopModel.editRow(0);
+  noopModel.endEdit(0);
+  assert(!noopModel.hasLocalEdits, "endEdit should not mark hasLocalEdits when no cell was modified");
+  assert(!noopModel.hasPendingEdits(), "endEdit should exit edit mode for untouched cells");
+
   // AggregateResult, GraphQL aggregate, and SOSL isSearch must block edit without Id
   let aggTable = new RecordTable(() => {}, null);
   aggTable.describeInfo = vm.describeInfo;

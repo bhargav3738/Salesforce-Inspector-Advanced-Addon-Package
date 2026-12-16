@@ -1,5 +1,6 @@
 /* eslint-disable require-atomic-updates */
 import {buildSavedQueriesBackup, parseSavedQueriesBackup, mergeSavedQueriesBackup} from "./history-box.js";
+import {RecordTable, TableModel} from "./record-table.js";
 
 export async function dataExportTest(test) {
   console.log("TEST data-export");
@@ -686,6 +687,106 @@ export async function dataExportTest(test) {
   assert(!vm.canDelete(), "The Delete button should be disabled as there are no results after filtering");
 
   vm.setResultsFilter("");
+
+  // Local edit without Id (TableModel)
+  let noIdTable = new RecordTable(() => {}, null);
+  noIdTable.describeInfo = vm.describeInfo;
+  await noIdTable.addToTable([
+    // eslint-disable-next-line camelcase
+    {attributes: {type: "Inspector_Test__c"}, Name: "old1", Number__c: 100.01},
+    // eslint-disable-next-line camelcase
+    {attributes: {type: "Inspector_Test__c"}, Name: "old2", Number__c: 200.02}
+  ]);
+
+  let defaultModel = new TableModel(vm.sfHost, () => {});
+  defaultModel.dataChange(noIdTable);
+  defaultModel.rows = [{id: 0, idx: 1, ref: noIdTable.table[1], cells: [{id: 0, idx: 1, label: "old1"}, {id: 1, idx: 2, label: "100.01"}]}];
+  defaultModel.header = [{name: "Name", idx: 1, id: 0}, {name: "Number__c", idx: 2, id: 1}];
+  defaultModel.editCell(0, 0);
+  assert(!defaultModel.hasPendingEdits(), "TableModel without allowEditWithoutId should block editing when Id is missing");
+
+  let insertModel = new TableModel(vm.sfHost, () => {}, {allowEditWithoutId: true});
+  insertModel.dataChange(noIdTable);
+  insertModel.header = [{name: "Name", idx: 1, id: 0}, {name: "Number__c", idx: 2, id: 1}];
+  insertModel.rows = [
+    {id: 0, idx: 1, ref: noIdTable.table[1], cells: [{id: 0, idx: 1, label: "old1"}, {id: 1, idx: 2, label: "100.01"}]},
+    {id: 1, idx: 2, ref: noIdTable.table[2], cells: [{id: 0, idx: 1, label: "old2"}, {id: 1, idx: 2, label: "200.02"}]}
+  ];
+
+  // editRow opens all cells, editing only Name and clicking Apply to all preserves Number__c
+  insertModel.editRow(0);
+  assert(insertModel.rows[0].cells[0].isEditing && insertModel.rows[0].cells[1].isEditing, "editRow should open both editable cells");
+  insertModel.setEditCell(0, 0, "cloned");
+  noIdTable.rowVisibilities = [true, true, false]; // hide row 2 via filter
+  insertModel.doApplyAllLocal(0);
+  assertEquals("cloned", noIdTable.table[1][1]);
+  assertEquals(100.01, noIdTable.table[1][2]);
+  assertEquals("old2", noIdTable.table[2][1]);
+  assertEquals(200.02, noIdTable.table[2][2]);
+  assert(insertModel.hasLocalEdits, "hasLocalEdits should be true after doApplyAllLocal");
+
+  // Single-cell double-click without typing still applies that cell across visible rows
+  noIdTable.rowVisibilities = [true, true, true];
+  insertModel.editCell(0, 0);
+  insertModel.doApplyAllLocal(0);
+  assertEquals("cloned", noIdTable.table[2][1]);
+
+  // commitPendingLocalEdits flushes open edits into data.table and clears pending state
+  insertModel.editCell(1, 0);
+  insertModel.setEditCell(1, 0, "committed2");
+  assert(insertModel.hasPendingEdits(), "hasPendingEdits should be true while edit is open");
+  assert(insertModel.commitPendingLocalEdits(), "commitPendingLocalEdits should return true when committing open edits");
+  assertEquals("committed2", noIdTable.table[2][1]);
+  assert(!insertModel.hasPendingEdits(), "hasPendingEdits should be false after commitPendingLocalEdits");
+  assert(!insertModel.commitPendingLocalEdits(), "commitPendingLocalEdits should return false when nothing is pending");
+
+  // cancelEditCell clears dirty/editing state and endEdit preserves cancelled cells
+  insertModel.editRow(0);
+  insertModel.setEditCell(0, 0, "cancelled");
+  insertModel.cancelEditCell(0, 0);
+  insertModel.setEditCell(0, 1, "999.99");
+  insertModel.endEdit(0);
+  assertEquals("cloned", noIdTable.table[1][1]);
+  assertEquals("999.99", noIdTable.table[1][2]);
+
+  // AggregateResult, GraphQL aggregate, and SOSL isSearch must block edit without Id
+  let aggTable = new RecordTable(() => {}, null);
+  aggTable.describeInfo = vm.describeInfo;
+  await aggTable.addToTable([{attributes: {type: "AggregateResult"}, expr0: 2}]);
+  insertModel.dataChange(aggTable);
+  assert(!insertModel.hasLocalEdits, "hasLocalEdits should reset on new RecordTable");
+  insertModel.header = [{name: "expr0", idx: 1, id: 0}];
+  insertModel.rows = [{id: 0, idx: 1, ref: aggTable.table[1], cells: [{id: 0, idx: 1, label: "2"}]}];
+  insertModel.editCell(0, 0);
+  assert(!insertModel.hasPendingEdits(), "AggregateResult should not allow edit without Id");
+
+  noIdTable.isSearch = true;
+  insertModel.dataChange(noIdTable);
+  insertModel.header = [{name: "Name", idx: 1, id: 0}];
+  insertModel.rows = [{id: 0, idx: 1, ref: noIdTable.table[1], cells: [{id: 0, idx: 1, label: "cloned"}]}];
+  insertModel.editCell(0, 0);
+  assert(!insertModel.hasPendingEdits(), "SOSL search results should not allow edit without Id");
+
+  noIdTable.isSearch = false;
+  noIdTable.isGraphAggregate = true;
+  let graphModel = new TableModel(vm.sfHost, () => {}, {allowEditWithoutId: true});
+  graphModel.dataChange(noIdTable);
+  graphModel.header = [{name: "Name", idx: 1, id: 0}];
+  graphModel.rows = [{id: 0, idx: 1, ref: noIdTable.table[1], cells: [{id: 0, idx: 1, label: "cloned"}]}];
+  graphModel.editCell(0, 0);
+  assert(!graphModel.hasPendingEdits(), "GraphQL aggregate results should not allow edit without Id");
+  noIdTable.isGraphAggregate = false;
+
+  // Lowercase "id" column is recognized by hasIdColumn and blocked from inline edit
+  let lowerIdTable = new RecordTable(() => {}, null);
+  lowerIdTable.describeInfo = vm.describeInfo;
+  await lowerIdTable.addToTable([{attributes: {type: "Inspector_Test__c"}, id: "a00000000000001AAA", Name: "lower"}]);
+  insertModel.dataChange(lowerIdTable);
+  assert(insertModel.hasIdColumn(), "hasIdColumn should detect lowercase id column");
+  insertModel.header = [{name: "id", idx: 1, id: 0}, {name: "Name", idx: 2, id: 1}];
+  insertModel.rows = [{id: 0, idx: 1, ref: lowerIdTable.table[1], cells: [{id: 0, idx: 1, label: "a00000000000001AAA"}, {id: 1, idx: 2, label: "lower"}]}];
+  insertModel.editCell(0, 0);
+  assert(!insertModel.hasPendingEdits(), "Lowercase id cell should not be editable");
 
   // Autocomplete load errors
   let restOrig = sfConn.rest;

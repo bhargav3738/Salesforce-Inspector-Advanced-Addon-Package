@@ -557,10 +557,56 @@ export class TableModel {
     this.scrolledHeight = 0;
     this.scrolledWidth = 0;
     this.editedRows = new Map();//data.table row (array, stable across sort) to {cellidx: {dataEditValue:}, cellIdx2: {dataEditValue:}}
+    this.hasLocalEdits = false;
     this.state = {
       skipRecalculate: true
     };
     this.bgColors = new Map();
+  }
+  /** Returns the index of the Id column (case-insensitive) in the table header, or -1 if absent. */
+  getIdColumnIndex() {
+    if (!this.data?.table?.[0]) {
+      return -1;
+    }
+    return this.data.table[0].findIndex(h => typeof h === "string" && h.toLowerCase() === "id");
+  }
+  /** Returns true when the loaded table header contains an Id column (case-insensitive). */
+  hasIdColumn() {
+    return this.getIdColumnIndex() !== -1;
+  }
+  /** Returns true when opt-in local-only insert editing is allowed for a row without Id. */
+  isInsertEditableRow(tableRow) {
+    return Boolean(
+      this.options.allowEditWithoutId
+      && this.data
+      && !this.data.isSearch
+      && !this.data.isGraphAggregate
+      && tableRow?.[0]?.attributes?.type
+      && tableRow[0].attributes.type !== "AggregateResult"
+    );
+  }
+  /** Returns true when at least one cell in editedRows has an active dataEditValue. */
+  hasPendingEdits() {
+    return Array.from(this.editedRows.values()).some(cellMap => Array.from(cellMap.values()).some(cell => cell.dataEditValue != null));
+  }
+  clearCellEditState(cell, newLabel) {
+    if (!cell) {
+      return;
+    }
+    if (newLabel !== undefined) {
+      cell.label = newLabel;
+    }
+    cell.dataEditValue = null;
+    cell.isEditing = false;
+    cell.isDirty = false;
+  }
+  getOrCreateEditedRow(tableRow) {
+    let rowEditedCells = this.editedRows.get(tableRow);
+    if (!rowEditedCells) {
+      rowEditedCells = new Map();
+      this.editedRows.set(tableRow, rowEditedCells);
+    }
+    return rowEditedCells;
   }
   setScrollerElement(scroller, scrolled) {
     this.scrolled = scrolled;
@@ -642,6 +688,9 @@ export class TableModel {
     return color;
   }
   doSaveAll(){
+    if (!this.options.localEditOnly && !this.hasIdColumn()) {
+      return;
+    }
     let cnt = this.editedRows.size;
     this.editedRows.forEach((cellMap, tableRow) => {
       cnt--;
@@ -713,6 +762,10 @@ export class TableModel {
     });
   }
   doApplyAll(rowId) {
+    if (!this.hasIdColumn()) {
+      this.doApplyAllLocal(rowId);
+      return;
+    }
     let row = this.rows[rowId];
     let separator = ",";
     if (localStorage.getItem("csvSeparator")) {
@@ -724,7 +777,7 @@ export class TableModel {
       suffix += `${separator}"${c.dataEditValue}"`;
       header += `${separator}"${this.data.table[0][c.idx]}"`;
     });
-    let idFieldIdx = this.data.table[0].indexOf("Id");
+    let idFieldIdx = this.getIdColumnIndex();
     let csv = header + "\r\n" + this.data.table.filter((c, i) => i != 0).map(row => `"${row[idFieldIdx]}"${suffix}`).join("\r\n");
     let encodedData = window.btoa(csv);
 
@@ -737,10 +790,63 @@ export class TableModel {
 
     window.open("data-import.html?" + args, "_blank");
   }
+  /** Copies dirty cells (or a single open cell if none are dirty) from rowId to all visible rows in data.table. */
+  doApplyAllLocal(rowId) {
+    let row = this.rows[rowId];
+    if (!row || !this.data || !this.data.table) {
+      return;
+    }
+    let editingCells = row.cells.filter(c => c.isEditing);
+    let dirtyCells = editingCells.filter(c => c.isDirty);
+    // Fallback to a single open cell so double-clicking an existing value and clicking Apply to all works without retyping
+    let cellsToApply = dirtyCells.length > 0 ? dirtyCells : (editingCells.length === 1 ? editingCells : []);
+    let valuesToApply = cellsToApply.map(c => ({idx: c.idx, value: c.dataEditValue}));
+
+    if (valuesToApply.length > 0) {
+      let renderedRowsByRef = new Map(this.rows.map(r => [r.ref, r]));
+      for (let r = 1; r < this.data.table.length; r++) {
+        if (this.data.rowVisibilities[r] === false) {
+          continue;
+        }
+        let targetRow = this.data.table[r];
+        let renderedRow = renderedRowsByRef.get(targetRow);
+        let targetEditedCells = this.editedRows.get(targetRow);
+        for (let {idx, value} of valuesToApply) {
+          this.writeEditedValueToData(targetRow, idx, value);
+          if (targetEditedCells) {
+            this.clearCellEditState(targetEditedCells.get(idx), value);
+          }
+          if (renderedRow) {
+            this.clearCellEditState(renderedRow.cells.find(rc => rc.idx === idx), value);
+          }
+        }
+      }
+      this.hasLocalEdits = true;
+    }
+
+    // Exit edit mode on all cells of the source row (including untouched cells opened by editRow)
+    row.cells.forEach(cell => {
+      if (cell.isEditing || cell.isDirty || cell.dataEditValue != null) {
+        this.clearCellEditState(cell);
+      }
+    });
+    let sourceEditedCells = this.editedRows.get(row.ref);
+    if (sourceEditedCells) {
+      sourceEditedCells.forEach(cell => {
+        if (cell.isEditing || cell.isDirty || cell.dataEditValue != null) {
+          this.clearCellEditState(cell);
+        }
+      });
+    }
+    this.didUpdate();
+  }
   doSave(rowId) {
     if (this.options.localEditOnly) {
       // Do not PATCH the record, just keep the edited values in the local grid.
       this.endEdit(rowId);
+      return;
+    }
+    if (!this.hasIdColumn()) {
       return;
     }
     let row = this.rows[rowId];
@@ -750,7 +856,7 @@ export class TableModel {
     });
     let recordUrl;
     let firstCell = row.ref[0];
-    let idFieldIdx = this.data.table[0].indexOf("Id");
+    let idFieldIdx = this.getIdColumnIndex();
     let recordId = row.ref[idFieldIdx];
     let toolingUrl = (this.data.isTooling ? "tooling/" : "");
     if (typeof firstCell == "object" && firstCell != null && firstCell.attributes && firstCell.attributes.type) {
@@ -784,143 +890,114 @@ export class TableModel {
       tableRow[cellIdx] = value;
     }
   }
+  /** Flushes any open editedRows cells into data.table for local insert handoff. */
+  commitPendingLocalEdits() {
+    let committed = false;
+    let renderedRowsByRef = new Map(this.rows.map(r => [r.ref, r]));
+    this.editedRows.forEach((cellMap, tableRow) => {
+      let renderedRow = renderedRowsByRef.get(tableRow);
+      cellMap.forEach((cell, cellIdx) => {
+        if (cell.dataEditValue != null) {
+          let newValue = cell.dataEditValue;
+          let shouldWrite = cell.isDirty || newValue !== cell.label || this.hasIdColumn() || this.options.localEditOnly;
+          if (shouldWrite) {
+            this.writeEditedValueToData(tableRow, cellIdx, newValue);
+          }
+          this.clearCellEditState(cell, shouldWrite ? newValue : undefined);
+          if (renderedRow) {
+            let renderedCell = renderedRow.cells.find(rc => rc.idx === cellIdx);
+            this.clearCellEditState(renderedCell, shouldWrite ? newValue : undefined);
+          }
+          committed = true;
+        }
+      });
+    });
+    if (committed) {
+      this.hasLocalEdits = true;
+      this.didUpdate();
+    }
+    return committed;
+  }
   endEdit(rowId) {
     let row = this.rows[rowId];
     if (!row) {
       return;
     }
-    row.cells.filter(c => c.dataEditValue !== undefined).forEach(c => {
-      c.label = c.dataEditValue;
-      this.writeEditedValueToData(row.ref, c.idx, c.dataEditValue);
-      c.dataEditValue = undefined;
-      c.isEditing = false;
-    });
-    this.editedRows.get(row.ref).forEach((cell, cellIdx) => {
-      if (cell.dataEditValue != null) {
-        cell.label = cell.dataEditValue;
-        this.writeEditedValueToData(row.ref, cellIdx, cell.dataEditValue);
-        cell.dataEditValue = null;
-        cell.isEditing = false;
+    let committed = false;
+    let allowWrite = this.hasIdColumn() || this.options.localEditOnly;
+    row.cells.filter(c => c.dataEditValue != null).forEach(c => {
+      let newValue = c.dataEditValue;
+      let shouldWrite = c.isDirty || newValue !== c.label || allowWrite;
+      if (shouldWrite) {
+        this.writeEditedValueToData(row.ref, c.idx, newValue);
       }
+      this.clearCellEditState(c, shouldWrite ? newValue : undefined);
+      committed = true;
     });
+    let rowEditedCells = this.editedRows.get(row.ref);
+    if (rowEditedCells) {
+      rowEditedCells.forEach((cell, cellIdx) => {
+        if (cell.dataEditValue != null) {
+          let newValue = cell.dataEditValue;
+          let shouldWrite = cell.isDirty || newValue !== cell.label || allowWrite;
+          if (shouldWrite) {
+            this.writeEditedValueToData(row.ref, cellIdx, newValue);
+          }
+          this.clearCellEditState(cell, shouldWrite ? newValue : undefined);
+          committed = true;
+        } else if (cell.isEditing || cell.isDirty) {
+          this.clearCellEditState(cell);
+        }
+      });
+    }
+    if (committed && !allowWrite) {
+      this.hasLocalEdits = true;
+    }
     //TODO reset height and width of cell
     this.didUpdate();
   }
   cancelEditCell(rowId, cellId) {
     let row = this.rows[rowId];
-    let cell = row.cells[cellId];
-    cell.dataEditValue = null;
-    cell.isEditing = false;
+    let cell = row?.cells?.[cellId];
+    if (!row || !cell) {
+      return;
+    }
+    this.clearCellEditState(cell);
     let rowEditedCells = this.editedRows.get(row.ref);
-    if (rowEditedCells){
-      let c = rowEditedCells.get(cell.idx);
-      c.dataEditValue = null;
-      c.isEditing = false;
+    if (rowEditedCells) {
+      this.clearCellEditState(rowEditedCells.get(cell.idx));
     }
     //TODO reset height and width of cell
     this.didUpdate();
   }
   setEditCell(rowId, cellId, newValue){
     let row = this.rows[rowId];
-    let cell = row.cells[cellId];
+    let cell = row?.cells?.[cellId];
+    if (!row || !cell) {
+      return;
+    }
     cell.dataEditValue = newValue;
     cell.isEditing = true;
-    let rowEditedCells = this.editedRows.get(row.ref);
-    if (!rowEditedCells){
-      rowEditedCells = new Map();
-      this.editedRows.set(row.ref, rowEditedCells);
-    }
+    cell.isDirty = true;
+    let rowEditedCells = this.getOrCreateEditedRow(row.ref);
     let c = rowEditedCells.get(cell.idx);
-    if (!c){
+    if (!c) {
       c = {};
       rowEditedCells.set(cell.idx, c);
     }
     c.dataEditValue = newValue;
     c.isEditing = true;
+    c.isDirty = true;
   }
-  editRow(rowId) {
-    let row = this.rows[rowId];
-    let rowEditedCells = this.editedRows.get(row.ref);
-    if (!rowEditedCells){
-      rowEditedCells = new Map();
-      this.editedRows.set(row.ref, rowEditedCells);
-    }
-    for (let cellId = 0; cellId < row.cells.length; cellId++) {
-      let cell = row.cells[cellId];
-      //do not allow edit of id, CreatedById, LastModifiedById, createddate, lastmodifieddate
-      if (this.header[cellId] && this.header[cellId].name
-        && (this.header[cellId].name.toLowerCase() == "id"
-        || this.header[cellId].name.toLowerCase() == "createdbyid"
-        || this.header[cellId].name.toLowerCase() == "lastmodifiedbyid"
-        || this.header[cellId].name.toLowerCase() == "createddate"
-        || this.header[cellId].name.toLowerCase() == "lastmodifieddate")) {
-        continue;
-      }
-      // do not allow edit if no id column, unless editing is local only (e.g. import preview, where there is nothing to PATCH)
-      if (!this.options.localEditOnly && !this.header.some(c => c?.name != null && c?.name?.toLowerCase() == "id")) {
-        continue;
-      }
-      //do not allow edit of object column
-      if (cell.linkable && !this.isRecordId(cell.label)){
-        continue;
-      }
-      // not sub record for moment
-      if (this.header[cell.id].name && this.header[cell.id].name.includes(".")){
-        continue;
-      }
-      let tableRow = row.ref;
-      let objectCell = tableRow && tableRow.length ? tableRow[0] : null;
-      if (objectCell && objectCell.attributes && objectCell.attributes.type) {
-        let {sobjectStatus, sobjectDescribe} = this.data.describeInfo.describeSobject(this.data.isTooling, objectCell.attributes.type);
-        if (sobjectStatus == "ready") {
-          let picklistValues = sobjectDescribe.fields
-            .filter(f => f.name.toLowerCase() == this.header[cell.id].name.toLowerCase())
-            .flatMap(f => f.picklistValues)
-            .map(pv => pv.value);
-          if (picklistValues && picklistValues.length) {
-            cell.suggestions = picklistValues;
-            cell.filteredSuggestions = cell.suggestions;
-          }
-        }
-      }
-      cell.dataEditValue = cell.label;
-      cell.isEditing = true;
-      let c = rowEditedCells.get(cell.idx);
-      if (!c){
-        c = {};
-        rowEditedCells.set(cell.idx, c);
-      }
-      c.dataEditValue = cell.label;
-      c.isEditing = true;
-    }
-    this.didUpdate();
-  }
-  editCell(rowId, cellId) {
-    let row = this.rows[rowId];
-    let cell = row.cells[cellId];
-    //do not allow edit of id
-    if (this.header[cellId] && this.header[cellId].name && this.header[cellId].name.toLowerCase() == "Id") {
-      return;
-    }
-    // do not allow edit if no id column, unless editing is local only (e.g. import preview, where there is nothing to PATCH)
-    if (!this.options.localEditOnly && !this.data.table[0].some(c => c == "Id")) {
-      return;
-    }
-    //do not allow edit of object column
-    if (cell.linkable && !this.isRecordId(cell.label)){
-      return;
-    }
-    // not sub record for moment
-    if (this.header[cell.id].name && this.header[cell.id].name.includes(".")){
-      return;
-    }
+  openCellForEdit(row, cell, rowEditedCells) {
+    let fieldName = this.header[cell.id]?.name;
     let tableRow = row.ref;
     let objectCell = tableRow && tableRow.length ? tableRow[0] : null;
-    if (objectCell && objectCell.attributes && objectCell.attributes.type) {
+    if (this.data?.describeInfo && objectCell && objectCell.attributes && objectCell.attributes.type && fieldName) {
       let {sobjectStatus, sobjectDescribe} = this.data.describeInfo.describeSobject(this.data.isTooling, objectCell.attributes.type);
       if (sobjectStatus == "ready") {
         let picklistValues = sobjectDescribe.fields
-          .filter(f => f.name.toLowerCase() == this.header[cell.id].name.toLowerCase())
+          .filter(f => f.name.toLowerCase() == fieldName.toLowerCase())
           .flatMap(f => f.picklistValues)
           .map(pv => pv.value);
         if (picklistValues && picklistValues.length) {
@@ -929,24 +1006,88 @@ export class TableModel {
         }
       }
     }
-
-    cell.dataEditValue = cell.label;
+    let editValue = cell.label ?? "";
+    cell.dataEditValue = editValue;
     cell.isEditing = true;
-    let rowEditedCells = this.editedRows.get(row.ref);
-    if (!rowEditedCells){
-      rowEditedCells = new Map();
-      this.editedRows.set(row.ref, rowEditedCells);
-    }
+    cell.isDirty = false;
     let c = rowEditedCells.get(cell.idx);
-    if (!c){
+    if (!c) {
       c = {};
       rowEditedCells.set(cell.idx, c);
     }
-    c.dataEditValue = cell.label;
+    if (c.label === undefined) {
+      c.label = editValue;
+    }
+    c.dataEditValue = editValue;
     c.isEditing = true;
+    c.isDirty = false;
+  }
+  editRow(rowId) {
+    let row = this.rows[rowId];
+    if (!row) {
+      return;
+    }
+    // do not allow edit if no id column, unless editing is local only (e.g. import preview) or opt-in local insert editing is enabled
+    if (!this.options.localEditOnly && !this.hasIdColumn() && !this.isInsertEditableRow(row.ref)) {
+      return;
+    }
+    let rowEditedCells = this.getOrCreateEditedRow(row.ref);
+    for (let cellId = 0; cellId < row.cells.length; cellId++) {
+      let cell = row.cells[cellId];
+      let colName = this.header[cellId]?.name;
+      //do not allow edit of id, CreatedById, LastModifiedById, createddate, lastmodifieddate
+      if (colName && ["id", "createdbyid", "lastmodifiedbyid", "createddate", "lastmodifieddate"].includes(colName.toLowerCase())) {
+        continue;
+      }
+      //do not allow edit of object column
+      if (cell.linkable && !this.isRecordId(cell.label)){
+        continue;
+      }
+      // not sub record for moment
+      if (this.header[cell.id]?.name && this.header[cell.id].name.includes(".")){
+        continue;
+      }
+      this.openCellForEdit(row, cell, rowEditedCells);
+    }
+    this.didUpdate();
+  }
+  editCell(rowId, cellId) {
+    let row = this.rows[rowId];
+    let cell = row?.cells?.[cellId];
+    if (!row || !cell) {
+      return;
+    }
+    //do not allow edit of id
+    if (this.header[cellId] && this.header[cellId].name && this.header[cellId].name.toLowerCase() == "id") {
+      return;
+    }
+    // do not allow edit if no id column, unless editing is local only (e.g. import preview) or opt-in local insert editing is enabled
+    if (!this.options.localEditOnly && !this.hasIdColumn() && !this.isInsertEditableRow(row.ref)) {
+      return;
+    }
+    //do not allow edit of object column
+    if (cell.linkable && !this.isRecordId(cell.label)){
+      return;
+    }
+    // not sub record for moment
+    if (this.header[cell.id]?.name && this.header[cell.id].name.includes(".")){
+      return;
+    }
+    let rowEditedCells = this.getOrCreateEditedRow(row.ref);
+    this.openCellForEdit(row, cell, rowEditedCells);
     this.didUpdate();
   }
   renderData({force}) {
+    if (!this.scroller) {
+      if (this.rowCount == 0 || this.colCount == 0) {
+        this.header = [];
+        this.rows = [];
+        this.scrolledHeight = 0;
+        this.scrolledWidth = 0;
+        this.state.skipRecalculate = true;
+      }
+      return;
+    }
     this.offsetHeight = this.scroller.offsetHeight;
     this.offsetWidth = this.scroller.offsetWidth;
     this.scrollTop = this.scroller.scrollTop;
@@ -1091,6 +1232,10 @@ export class TableModel {
   }
 
   dataChange(newData) {
+    if (this.data !== newData) {
+      this.hasLocalEdits = false;
+      this.editedRows = new Map();
+    }
     this.data = newData;
     if (this.data == null || this.data.rowVisibilities.length == 0 || this.data.colVisibilities.length == 0) {
       // First render, or table was cleared
@@ -1111,6 +1256,7 @@ export class TableModel {
       this.lastColIdx = 0;
       this.lastColLeft = 0;
       this.editedRows = new Map();
+      this.hasLocalEdits = false;
       this.cellMenuOpened = null;
       this.cellMenuToClose = null;
       this.state.skipRecalculate = false;
@@ -1156,8 +1302,10 @@ export class TableModel {
       this.state.skipRecalculate = false;
       this.renderData({force: true});
     }
-    this.bufferHeight = Math.min(this.bufferHeight, this.scroller.offsetHeight);
-    this.bufferWidth = Math.min(this.bufferWidth, this.scroller.offsetWidth);
+    if (this.scroller) {
+      this.bufferHeight = Math.min(this.bufferHeight, this.scroller.offsetHeight);
+      this.bufferWidth = Math.min(this.bufferWidth, this.scroller.offsetWidth);
+    }
   }
   didUpdate(cb) {
     if (this.reactCallback) {
@@ -1425,17 +1573,19 @@ class ScrollTableCell extends React.Component {
     model.didUpdate();
   }
   onSuggestionClick(e) {
-    let {cell} = this.props;
+    let {model, row, cell} = this.props;
+    const selectedValue = e.target.innerText !== undefined ? e.target.innerText : e.target.textContent;
     this.setState({
       activeSuggestion: 0,
       showSuggestions: false
     });
     cell.filteredSuggestions = [];
-    cell.dataEditValue = e.target.innerText;
+    model.setEditCell(row.id, cell.id, selectedValue);
+    model.didUpdate();
   }
   onKeyDown(e){
     const {activeSuggestion} = this.state;
-    let {cell} = this.props;
+    let {model, row, cell} = this.props;
     if (!cell.filteredSuggestions || cell.filteredSuggestions.length == 0) {
       return;
     }
@@ -1457,7 +1607,8 @@ class ScrollTableCell extends React.Component {
           activeSuggestion: 0,
           showSuggestions: false
         });
-        cell.dataEditValue = cell.filteredSuggestions[activeSuggestion];
+        model.setEditCell(row.id, cell.id, cell.filteredSuggestions[activeSuggestion]);
+        model.didUpdate();
         e.preventDefault();
         break;
     }
@@ -1549,6 +1700,8 @@ class ScrollTableRow extends React.Component {
     this.previousRow = props.previousRow;
     this.onDoSave = this.onDoSave.bind(this);
     this.onDoApplyAll = this.onDoApplyAll.bind(this);
+    this.onDoDone = this.onDoDone.bind(this);
+    this.onDoApplyAllLocal = this.onDoApplyAllLocal.bind(this);
   }
   onDoSave(){
     let {model} = this.props;
@@ -1557,6 +1710,14 @@ class ScrollTableRow extends React.Component {
   onDoApplyAll(){
     let {model} = this.props;
     model.doApplyAll(this.props.row.id);
+  }
+  onDoDone(){
+    let {model} = this.props;
+    model.endEdit(this.props.row.id);
+  }
+  onDoApplyAllLocal(){
+    let {model} = this.props;
+    model.doApplyAllLocal(this.props.row.id);
   }
   render() {
     let {model, row, rowHeight, previousRow} = this.props;
@@ -1568,19 +1729,25 @@ class ScrollTableRow extends React.Component {
       return h(ScrollTableCell, {key: "cell" + cell.id, row, model, cell, rowHeight, colWidth: model.colWidths[cell.idx], previousCell});
     });
     if (row.cells.some(c => c.isEditing)) {
-      cells.push(h("td", {key: "editcell" + row.id}, h("button", {
-        name: "saveBtn",
-        key: "saveBtn" + row.id,
-        title: "Save the values of this record",
-        className: "button button-brand",
-        onClick: this.onDoSave
-      }, "Save"), h("button", {
-        name: "applyAllBtn",
-        key: "applyAllBtn" + row.id,
-        title: "Apply this value to all records",
-        className: "button button-brand",
-        onClick: this.onDoApplyAll
-      }, "Apply all"), row.error ? row.error : ""));
+      let actionButtons = (model.hasIdColumn() || model.options.localEditOnly)
+        ? [
+          {name: "saveBtn", key: "saveBtn" + row.id, title: "Save the values of this record", onClick: this.onDoSave, label: "Save"},
+          {name: "applyAllBtn", key: "applyAllBtn" + row.id, title: "Apply this value to all records", onClick: this.onDoApplyAll, label: "Apply all"}
+        ]
+        : [
+          {name: "doneBtn", key: "doneBtn" + row.id, title: "Apply changes to this row locally", onClick: this.onDoDone, label: "Done"},
+          {name: "applyAllLocalBtn", key: "applyAllLocalBtn" + row.id, title: "Apply modified values from this row to all visible rows", onClick: this.onDoApplyAllLocal, label: "Apply to all"}
+        ];
+      cells.push(h("td", {key: "editcell" + row.id},
+        ...actionButtons.map(btn => h("button", {
+          name: btn.name,
+          key: btn.key,
+          title: btn.title,
+          className: "button button-brand",
+          onClick: btn.onClick
+        }, btn.label)),
+        row.error ? row.error : ""
+      ));
     }
     return h("tr", {}, cells);
   }

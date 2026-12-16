@@ -585,9 +585,17 @@ export class TableModel {
       && tableRow[0].attributes.type !== "AggregateResult"
     );
   }
+  /** Returns true when at least one cell in editedRows matches the given predicate. */
+  hasEditedCellMatching(predicate) {
+    return Array.from(this.editedRows.values()).some(cellMap => Array.from(cellMap.values()).some(predicate));
+  }
   /** Returns true when at least one cell in editedRows has an active dataEditValue. */
   hasPendingEdits() {
-    return Array.from(this.editedRows.values()).some(cellMap => Array.from(cellMap.values()).some(cell => cell.dataEditValue != null));
+    return this.hasEditedCellMatching(cell => cell.dataEditValue != null);
+  }
+  /** Returns true when at least one open cell in editedRows has been modified (isDirty). */
+  hasDirtyPendingEdits() {
+    return this.hasEditedCellMatching(cell => cell.dataEditValue != null && Boolean(cell.isDirty));
   }
   clearCellEditState(cell, newLabel) {
     if (!cell) {
@@ -692,7 +700,7 @@ export class TableModel {
       // Do not PATCH the records, just keep the edited values in the local grid (and in the underlying data, e.g. for import).
       let renderedRowsByRef = new Map(this.rows.map(r => [r.ref, r]));
       this.editedRows.forEach((cellMap, tableRow) => {
-        if (!cellMap.values().some(cell => cell.dataEditValue != null)) {
+        if (!Array.from(cellMap.values()).some(cell => cell.dataEditValue != null)) {
           return;
         }
         let row = renderedRowsByRef.get(tableRow);
@@ -720,7 +728,7 @@ export class TableModel {
       cnt--;
       let record = {};
       // Rows are keyed by reference (stable across sort): never go through a position index here
-      if (!cellMap.values().some(cell => (cell.dataEditValue != null))) {
+      if (!Array.from(cellMap.values()).some(cell => cell.dataEditValue != null)) {
         if (cnt == 0) {
           this.didUpdate();
         }
@@ -796,11 +804,23 @@ export class TableModel {
     if (!row || !this.data || !this.data.table) {
       return;
     }
-    let editingCells = row.cells.filter(c => c.isEditing);
-    let dirtyCells = editingCells.filter(c => c.isDirty);
+    let sourceEditedCells = this.editedRows.get(row.ref);
+    // Merge offscreen editedRows entries with rendered row.cells so horizontally scrolled dirty cells are included
+    let mergedCellsByIdx = new Map();
+    if (sourceEditedCells) {
+      sourceEditedCells.forEach((cell, idx) => {
+        mergedCellsByIdx.set(idx, {idx, cell});
+      });
+    }
+    row.cells.forEach(cell => {
+      mergedCellsByIdx.set(cell.idx, {idx: cell.idx, cell});
+    });
+    let mergedCells = Array.from(mergedCellsByIdx.values());
+    let editingCells = mergedCells.filter(({cell}) => cell.isEditing);
+    let dirtyCells = editingCells.filter(({cell}) => cell.isDirty);
     // Fallback to a single open cell so double-clicking an existing value and clicking Apply to all works without retyping
     let cellsToApply = dirtyCells.length > 0 ? dirtyCells : (editingCells.length === 1 ? editingCells : []);
-    let valuesToApply = cellsToApply.map(c => ({idx: c.idx, value: c.dataEditValue}));
+    let valuesToApply = cellsToApply.map(({idx, cell}) => ({idx, value: cell.dataEditValue}));
 
     if (valuesToApply.length > 0) {
       let renderedRowsByRef = new Map(this.rows.map(r => [r.ref, r]));
@@ -830,7 +850,6 @@ export class TableModel {
         this.clearCellEditState(cell);
       }
     });
-    let sourceEditedCells = this.editedRows.get(row.ref);
     if (sourceEditedCells) {
       sourceEditedCells.forEach(cell => {
         if (cell.isEditing || cell.isDirty || cell.dataEditValue != null) {
@@ -1011,7 +1030,10 @@ export class TableModel {
         }
       }
     }
-    let editValue = cell.label ?? "";
+    if (cell.label == null) {
+      cell.label = "";
+    }
+    let editValue = cell.label;
     cell.dataEditValue = editValue;
     cell.isEditing = true;
     cell.isDirty = false;
@@ -1020,7 +1042,7 @@ export class TableModel {
       c = {};
       rowEditedCells.set(cell.idx, c);
     }
-    if (c.label === undefined) {
+    if (c.label == null) {
       c.label = editValue;
     }
     c.dataEditValue = editValue;

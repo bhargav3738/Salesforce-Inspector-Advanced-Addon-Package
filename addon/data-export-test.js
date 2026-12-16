@@ -753,8 +753,12 @@ export async function dataExportTest(test) {
   let noopModel = new TableModel(vm.sfHost, () => {}, {allowEditWithoutId: true});
   noopModel.dataChange(noIdTable);
   noopModel.header = [{name: "Name", idx: 1, id: 0}, {name: "Number__c", idx: 2, id: 1}];
-  noopModel.rows = [{id: 0, idx: 1, ref: noIdTable.table[1], cells: [{id: 0, idx: 1, label: "cloned"}, {id: 1, idx: 2, label: "999.99"}]}];
+  noopModel.rows = [
+    {id: 0, idx: 1, ref: noIdTable.table[1], cells: [{id: 0, idx: 1, label: "cloned"}, {id: 1, idx: 2, label: "999.99"}]},
+    {id: 1, idx: 2, ref: noIdTable.table[2], cells: [{id: 0, idx: 1, label: "committed2"}, {id: 1, idx: 2, label: 200.02}]}
+  ];
   noopModel.editCell(0, 0);
+  assert(!noopModel.hasDirtyPendingEdits(), "hasDirtyPendingEdits should stay false for untouched open cell");
   assert(!noopModel.commitPendingLocalEdits(), "commitPendingLocalEdits should return false when open cell was not modified");
   assert(!noopModel.hasLocalEdits, "hasLocalEdits should stay false when open cell was not modified");
   assert(!noopModel.hasPendingEdits(), "commitPendingLocalEdits should still clear untouched open cell");
@@ -762,6 +766,63 @@ export async function dataExportTest(test) {
   noopModel.endEdit(0);
   assert(!noopModel.hasLocalEdits, "endEdit should not mark hasLocalEdits when no cell was modified");
   assert(!noopModel.hasPendingEdits(), "endEdit should exit edit mode for untouched cells");
+  noopModel.editRow(0);
+  noopModel.doApplyAllLocal(0);
+  assert(!noopModel.hasLocalEdits, "doApplyAllLocal should not mark hasLocalEdits when editRow cells were not modified");
+  assert(!noopModel.hasPendingEdits(), "doApplyAllLocal should exit edit mode for untouched editRow cells");
+  assert(!noopModel.rows[0].cells.some(c => c.isEditing), "doApplyAllLocal should clear isEditing on source row cells");
+  assertEquals("cloned", noIdTable.table[1][1]);
+  assertEquals("999.99", noIdTable.table[1][2]);
+  assertEquals("committed2", noIdTable.table[2][1]);
+  assertEquals(200.02, noIdTable.table[2][2]);
+
+  // Synthetic null-label cell opened without typing preserves null on endEdit and commitPendingLocalEdits
+  let nullTable = new RecordTable(() => {}, null);
+  nullTable.describeInfo = vm.describeInfo;
+  // eslint-disable-next-line camelcase
+  await nullTable.addToTable([{attributes: {type: "Inspector_Test__c"}, Name: null, Number__c: 50}]);
+  let nullModel = new TableModel(vm.sfHost, () => {}, {allowEditWithoutId: true});
+  nullModel.dataChange(nullTable);
+  nullModel.header = [{name: "Name", idx: 1, id: 0}, {name: "Number__c", idx: 2, id: 1}];
+  nullModel.rows = [{id: 0, idx: 1, ref: nullTable.table[1], cells: [{id: 0, idx: 1, label: null}, {id: 1, idx: 2, label: 50}]}];
+  nullModel.editCell(0, 0);
+  nullModel.endEdit(0);
+  assert(!nullModel.hasLocalEdits, "endEdit on untouched null-label cell should not mark hasLocalEdits");
+  assertEquals(null, nullTable.table[1][1]);
+  nullModel.editCell(0, 0);
+  assert(!nullModel.commitPendingLocalEdits(), "commitPendingLocalEdits on untouched null-label cell should return false");
+  assert(!nullModel.hasLocalEdits, "commitPendingLocalEdits on untouched null-label cell should not mark hasLocalEdits");
+  assertEquals(null, nullTable.table[1][1]);
+
+  // Horizontally scrolled wide table: offscreen dirty cell in editedRows still applies in doApplyAllLocal
+  let scrolledTable = new RecordTable(() => {}, null);
+  scrolledTable.describeInfo = vm.describeInfo;
+  await scrolledTable.addToTable([
+    // eslint-disable-next-line camelcase
+    {attributes: {type: "Inspector_Test__c"}, Name: "wide1", Number__c: 10.5},
+    // eslint-disable-next-line camelcase
+    {attributes: {type: "Inspector_Test__c"}, Name: "wide2", Number__c: 20.5}
+  ]);
+  let scrolledModel = new TableModel(vm.sfHost, () => {}, {allowEditWithoutId: true});
+  scrolledModel.dataChange(scrolledTable);
+  scrolledModel.header = [{name: "Name", idx: 1, id: 0}, {name: "Number__c", idx: 2, id: 1}];
+  scrolledModel.rows = [
+    {id: 0, idx: 1, ref: scrolledTable.table[1], cells: [{id: 0, idx: 1, label: "wide1"}, {id: 1, idx: 2, label: "10.5"}]},
+    {id: 1, idx: 2, ref: scrolledTable.table[2], cells: [{id: 0, idx: 1, label: "wide2"}, {id: 1, idx: 2, label: "20.5"}]}
+  ];
+  scrolledModel.editRow(0);
+  scrolledModel.setEditCell(0, 0, "scrolledEdit");
+  // Simulate column 1 (Name) scrolled offscreen while column 2 (Number__c) stays visible
+  scrolledModel.header = [{name: "Number__c", idx: 2, id: 0}];
+  scrolledModel.rows[0].cells = [scrolledModel.rows[0].cells[1]];
+  scrolledModel.rows[1].cells = [scrolledModel.rows[1].cells[1]];
+  scrolledModel.doApplyAllLocal(0);
+  assertEquals("scrolledEdit", scrolledTable.table[1][1]);
+  assertEquals("scrolledEdit", scrolledTable.table[2][1]);
+  assertEquals(10.5, scrolledTable.table[1][2]);
+  assertEquals(20.5, scrolledTable.table[2][2]);
+  assert(scrolledModel.hasLocalEdits, "hasLocalEdits should be true when offscreen dirty cell is applied");
+  assert(!scrolledModel.hasPendingEdits(), "doApplyAllLocal should clear both visible and offscreen edit state");
 
   // AggregateResult, GraphQL aggregate, and SOSL isSearch must block edit without Id
   let aggTable = new RecordTable(() => {}, null);
@@ -826,8 +887,10 @@ export async function dataExportTest(test) {
   let nameColIdx = vm.tableModel.header.findIndex(col => col.name === "Name");
   assert(nameColIdx !== -1, "Expected Name column in tableModel.header");
   vm.tableModel.editCell(0, nameColIdx);
+  assert(!vm.canInsert(), "Insert button should stay disabled when an open cell has not been modified");
   vm.tableModel.setEditCell(0, nameColIdx, "Café — cloned");
   assert(vm.tableModel.hasPendingEdits(), "Expected pending edits before flush");
+  assert(vm.tableModel.hasDirtyPendingEdits(), "Expected dirty pending edits after modifying cell");
   assert(!(vm.tableModel.hasIdColumn() && vm.tableModel.hasPendingEdits()), "Save all must stay guarded when Id is absent");
   assert(vm.canInsert(), "Insert button should be enabled after editing a row without Id");
 
@@ -847,8 +910,11 @@ export async function dataExportTest(test) {
 
   // Tooling and __mdt action mapping
   vm.apiType = "tooling";
-  assertEquals("Tooling", vm.buildInsertImportArgs().get("apitype"));
+  assertEquals(null, vm.buildInsertImportArgs().get("apitype"));
   vm.apiType = "query";
+  vm.exportedData.isTooling = true;
+  assertEquals("Tooling", vm.buildInsertImportArgs().get("apitype"));
+  vm.exportedData.isTooling = false;
   vm.exportedData.table[1][0].attributes.type = "Sample_Setting__mdt";
   assertEquals("upsertMetadata", vm.buildInsertImportArgs().get("action"));
 

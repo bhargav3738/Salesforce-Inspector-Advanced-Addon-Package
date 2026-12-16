@@ -370,7 +370,7 @@ class Model {
       && sobject !== "AggregateResult"
       && (this.exportedData.countOfVisibleRecords === null || this.exportedData.countOfVisibleRecords > 0)
       && this.exportedData.records.length < 20001
-      && (this.tableModel.hasLocalEdits || this.tableModel.hasPendingEdits())
+      && (this.tableModel.hasLocalEdits || this.tableModel.hasDirtyPendingEdits())
     );
   }
   buildInsertImportArgs() {
@@ -386,7 +386,7 @@ class Model {
       args.set("sobject", sobject);
     }
     args.set("action", sobject.endsWith("__mdt") ? "upsertMetadata" : "create");
-    if (this.queryTooling || this.apiType === "tooling") {
+    if (this.exportedData?.isTooling) {
       args.set("apitype", "Tooling");
     }
     return args;

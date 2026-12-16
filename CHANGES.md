@@ -1,4 +1,8 @@
 # Release Notes
+## Version 1.45
+
+- Data Export: allow local inline editing and row-level **Apply to all** on query results without `Id` (keeping unedited columns intact), and add an **Insert New Records** toolbar button to open Data Import preloaded with visible edited rows for `Insert` (`Upsert Metadata` for `__mdt`, with UTF-8-safe CSV handoff)
+
 ## Version 1.44
 
 - Apex Runner: long scripts (whose encoded text exceeds the URL limit) are executed with the SOAP Apex API instead of failing; "Delete all logs" lists all the logs, not only the first 2000; a favorite saved without a label is no longer cut at its first `:`; log sizes are no longer altered by the results filter
@@ -36,7 +40,6 @@
 - Data Export: a query with batch parameters (`$1`) runs its batches one after the other; the status shows the progress by batch and the total of all batches, and Run Export stays disabled until the last batch; Stop ends the export between two batches or two result pages, and editing the query while it runs no longer changes the remaining batches
 - Data Export: GraphQL shows the values of the fields instead of `{value: ...}` objects, child relationships like subqueries, supports `uiapi { aggregate { ... } }` queries, and shows the GraphQL errors of an invalid query (keeping the records of the previous batches), and in the status the errors of a partial result
 - Data Export: fix saved queries overwritten by templates or duplicate SQL with different labels/API types, preserve unnamed queries containing `:`, fix `QueryHistory` initial sort and corrupt/`null` storage entry handling, show saved confirmation, raise saved query capacity to 500, and wrap query controls on narrow windows
-- Data Export: allow local inline editing and row-level **Apply to all** on query results without `Id` (keeping unedited columns intact), and add an **Insert New Records** toolbar button to open Data Import preloaded with visible edited rows for `Insert` (`Upsert Metadata` for `__mdt`, with UTF-8-safe CSV handoff)
 - Options (Data Export): add **Download Queries (.json)** and **Upload Queries (.json)** backup & restore controls with smart merge (deduplicates, merges tags, supports legacy query arrays, and offers optional replace mode) so saved queries and custom templates migrate cleanly across manual extension updates
 - Popup: search Users by `Alias` and `Email` in addition to `Name` and `Username`, highlight alias matches, trim leading/trailing whitespace on pasted or typed search terms across Users, Objects, and Shortcuts, fix intermittent "No record to display" caused by startup URL message races, `EntityDefinition` blocking `sobjectsList`, and `updateSelection` `setState` timing, guard unmounted `setState` warnings, and retry failed background `sobjects` loads without unload error spam
 - Data Transfer: disambiguate child relationships sharing the same `relationshipName` (e.g. multiple `FinanceTransactions` lookups) by field name so all relationships render and toggle independently without duplicate React key warnings

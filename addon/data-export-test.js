@@ -802,6 +802,72 @@ export async function dataExportTest(test) {
   insertModel.editCell(0, 0);
   assert(!insertModel.hasPendingEdits(), "Lowercase id cell should not be editable");
 
+  // "Insert New Records" button
+  queryInput.value = "select Id, Name from Inspector_Test__c";
+  vm.doExport();
+  await waitForSpinner();
+  assert(!vm.canInsert(), "Insert button should be disabled when Id is queried");
+
+  queryInput.value = "select Name, Number__c from Inspector_Test__c order by Name";
+  vm.doExport();
+  await waitForSpinner();
+  assert(!vm.canInsert(), "Insert button should be disabled before any row value is edited");
+
+  // Edit Name on row 0 without clicking Done (open inline edit flush + UTF-8)
+  if (vm.tableModel.rows.length === 0) {
+    vm.tableModel.header = [{name: "Name", idx: 1, id: 0}, {name: "Number__c", idx: 2, id: 1}];
+    vm.tableModel.rows = [{
+      id: 0,
+      idx: 1,
+      ref: vm.exportedData.table[1],
+      cells: [{id: 0, idx: 1, label: "test1"}, {id: 1, idx: 2, label: "100.01"}]
+    }];
+  }
+  let nameColIdx = vm.tableModel.header.findIndex(col => col.name === "Name");
+  assert(nameColIdx !== -1, "Expected Name column in tableModel.header");
+  vm.tableModel.editCell(0, nameColIdx);
+  vm.tableModel.setEditCell(0, nameColIdx, "Café — cloned");
+  assert(vm.tableModel.hasPendingEdits(), "Expected pending edits before flush");
+  assert(!(vm.tableModel.hasIdColumn() && vm.tableModel.hasPendingEdits()), "Save all must stay guarded when Id is absent");
+  assert(vm.canInsert(), "Insert button should be enabled after editing a row without Id");
+
+  vm.setResultsFilter("Café");
+  assert(!vm.canInsert(), "Insert button should be disabled when filter hides all rows");
+  vm.setResultsFilter("test1");
+  assert(vm.canInsert(), "Insert button should be enabled when at least one row matches filter");
+
+  let insertArgs = vm.buildInsertImportArgs();
+  assertEquals("Inspector_Test__c", insertArgs.get("sobject"));
+  assertEquals("create", insertArgs.get("action"));
+  assertEquals(null, insertArgs.get("apitype"));
+  let decodedLines = new TextDecoder().decode(Uint8Array.from(atob(insertArgs.get("data")), c => c.charCodeAt(0))).split("\r\n");
+  assertEquals(2, decodedLines.length); // header + 1 visible row
+  assert(decodedLines[1].includes("Café — cloned") && decodedLines[1].includes("100.01"), "CSV should include committed edit and unedited columns");
+  vm.setResultsFilter("");
+
+  // Tooling and __mdt action mapping
+  vm.apiType = "tooling";
+  assertEquals("Tooling", vm.buildInsertImportArgs().get("apitype"));
+  vm.apiType = "query";
+  vm.exportedData.table[1][0].attributes.type = "Sample_Setting__mdt";
+  assertEquals("upsertMetadata", vm.buildInsertImportArgs().get("action"));
+
+  // SOSL search and GraphQL aggregate flags must keep Insert disabled
+  vm.exportedData.table[1][0].attributes.type = "Inspector_Test__c";
+  assert(vm.canInsert(), "Insert button should be enabled with local edits");
+  vm.exportedData.isSearch = true;
+  assert(!vm.canInsert(), "Insert button should be disabled for SOSL search results");
+  vm.exportedData.isSearch = false;
+  vm.exportedData.isGraphAggregate = true;
+  assert(!vm.canInsert(), "Insert button should be disabled for GraphQL aggregate results");
+  vm.exportedData.isGraphAggregate = false;
+
+  // Aggregate query must keep Insert disabled
+  queryInput.value = "select COUNT(Id) cnt from Inspector_Test__c";
+  vm.doExport();
+  await waitForSpinner();
+  assert(!vm.canInsert(), "Insert button should be disabled for aggregate queries");
+
   // Autocomplete load errors
   let restOrig = sfConn.rest;
   let restError = () => Promise.reject();

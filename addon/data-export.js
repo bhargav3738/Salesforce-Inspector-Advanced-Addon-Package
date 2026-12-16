@@ -2,7 +2,7 @@
 import {sfConn, apiVersion} from "./inspector.js";
 import {PageHeader} from "./page-header.js";
 /* global initButton */
-import {Enumerable, DescribeInfo, copyToClipboard, s, soqlString, tableToHtml, recordTableToArray} from "./data-load.js";
+import {Enumerable, DescribeInfo, copyToClipboard, encodeBase64Utf8, s, soqlString, tableToHtml, recordTableToArray} from "./data-load.js";
 import {csvParse} from "./csv-parse.js";
 import {QueryHistory, HistoryBox, SAVED_QUERY_MAX} from "./history-box.js";
 import {Editor, EditHistory} from "./editor.js";
@@ -13,7 +13,7 @@ import {parseTransferQuery} from "./transfer-plan.js";
 class Model {
   constructor({sfHost, args}) {
     this.sfHost = sfHost;
-    this.tableModel = new TableModel(sfHost, this.didUpdate.bind(this));
+    this.tableModel = new TableModel(sfHost, this.didUpdate.bind(this), {allowEditWithoutId: true});
     this.resultTableCallback = (d) => this.tableModel.dataChange(d);
     this.editor = null;
     this.editHistory = new EditHistory();
@@ -349,6 +349,50 @@ class Model {
   }
   copyAsJson() {
     copyToClipboard(JSON.stringify(this.exportedData.records, null, "  "));
+  }
+  hasIdColumn() {
+    return Boolean(this.exportedData?.table?.[0]?.some(h => typeof h === "string" && h.toLowerCase() === "id"));
+  }
+  getExportedSObject() {
+    return this.exportedData?.table?.[1]?.[0]?.attributes?.type || "";
+  }
+  canInsert() {
+    let sobject = this.getExportedSObject();
+    return Boolean(
+      this.exportedData
+      && !this.isWorking
+      && !this.exportStatus.includes("Exporting")
+      && this.apiType !== "bulk"
+      && !this.exportedData.isSearch
+      && !this.exportedData.isGraphAggregate
+      && !this.hasIdColumn()
+      && sobject
+      && sobject !== "AggregateResult"
+      && (this.exportedData.countOfVisibleRecords === null || this.exportedData.countOfVisibleRecords > 0)
+      && this.exportedData.records.length < 20001
+      && (this.tableModel.hasLocalEdits || this.tableModel.hasPendingEdits())
+    );
+  }
+  buildInsertImportArgs() {
+    this.tableModel.commitPendingLocalEdits();
+    let csv = this.exportedData.csvSerialize(getSeparator());
+    let encodedData = encodeBase64Utf8(csv);
+    let sobject = this.getExportedSObject();
+
+    let args = new URLSearchParams();
+    args.set("host", this.sfHost);
+    args.set("data", encodedData);
+    if (sobject) {
+      args.set("sobject", sobject);
+    }
+    args.set("action", sobject.endsWith("__mdt") ? "upsertMetadata" : "create");
+    if (this.queryTooling || this.apiType === "tooling") {
+      args.set("apitype", "Tooling");
+    }
+    return args;
+  }
+  insertRecords(e) {
+    window.open("data-import.html?" + this.buildInsertImportArgs(), getLinkTarget(e));
   }
   deleteRecords(e) {
     let data = this.exportedData.csvIdSerialize(getSeparator());
@@ -2503,6 +2547,8 @@ class Model {
     let queryMethod = vm.getQueryMethod();
     let searchMode = queryMethod == "search";
     let graphMode = queryMethod == "graphql";
+    exportedData.isSearch = searchMode;
+    exportedData.isGraphAggregate = false;
     let graphqlErrors = [];
     vm.exportStopped = false;
     vm.columnIndex = this.extractColumnFromQuery(query);
@@ -2558,7 +2604,11 @@ class Model {
           for (const mode of ["query", "aggregate"]) {
             let objects = data.data.uiapi[mode] || {};
             for (const sobjectType in objects) {
-              for (const edge of (objects[sobjectType] && objects[sobjectType].edges) || []) {
+              let edges = (objects[sobjectType] && objects[sobjectType].edges) || [];
+              if (mode == "aggregate" && edges.length > 0) {
+                exportedData.isGraphAggregate = true;
+              }
+              for (const edge of edges) {
                 let node = mode == "aggregate" ? edge.node && edge.node.aggregate : edge.node;
                 records.push(Object.assign({attributes: {type: sobjectType}}, graphqlNodeToRecord(node)));
               }
@@ -3156,6 +3206,7 @@ class App extends React.Component {
     this.onDownloadCsv = this.onDownloadCsv.bind(this);
     this.onCopyAsJson = this.onCopyAsJson.bind(this);
     this.onDeleteRecords = this.onDeleteRecords.bind(this);
+    this.onInsertRecords = this.onInsertRecords.bind(this);
     this.onTransferRecords = this.onTransferRecords.bind(this);
     this.onDownloadBulkResults = this.onDownloadBulkResults.bind(this);
     this.onResultsFilterInput = this.onResultsFilterInput.bind(this);
@@ -3314,6 +3365,11 @@ class App extends React.Component {
   onDeleteRecords(e) {
     let {model} = this.props;
     model.deleteRecords(e);
+    model.didUpdate();
+  }
+  onInsertRecords(e) {
+    let {model} = this.props;
+    model.insertRecords(e);
     model.didUpdate();
   }
   onTransferRecords(e) {
@@ -3579,8 +3635,9 @@ class App extends React.Component {
               )
             ),
             h("button", {disabled: !model.canDelete(), onClick: this.onDeleteRecords, title: "Open the 'Data Import' page with preloaded records to delete (< 20k records). 'Id' field needs to be queried", className: "delete-btn"}, "Delete Records"),
+            h("button", {disabled: !model.canInsert(), onClick: this.onInsertRecords, title: "Open the 'Data Import' page with edited visible rows ready to insert (< 20k records). Available when 'Id' is not queried", className: model.canInsert() ? "highlighted" : ""}, "Insert New Records"),
             h("button", {disabled: !model.canTransfer(), onClick: this.onTransferRecords, title: "Open the 'Data Transfer' page to copy the records of this query to a sandbox, with the related objects of its subqueries checked"}, "Send to Sandbox"),
-            model.tableModel.editedRows.values().some(r => r.values().some(cell => (cell.dataEditValue != null))) ? h("button", {onClick: this.onSaveAll, title: "Save all edited records", className: "highlighted"}, "Save all") : null
+            model.tableModel.hasIdColumn() && model.tableModel.hasPendingEdits() ? h("button", {onClick: this.onSaveAll, title: "Save all edited records", className: "highlighted"}, "Save all") : null
           ),
           h("div", {className: "result-filter-box flex-right", title: model.resultsFilterField ? resultFilterValue : ""},
             model.searchHasFocus && model.exportedData && model.exportedData.header.length ? h("div", {},

@@ -234,8 +234,12 @@ The **History** and **Favorite** dropdowns above the query editor (also availabl
 
 ## Data export inline edit and picklist
 
-On Data export, you can dit directly a field by double clicking on cell. Id must be present on SOQL and only field of main object is editable.
-For picklist, a list of picklist value is displayed with auto suggestion.
+On Data export, you can edit a field of the main object directly by double-clicking a cell (or using **Edit** in a cell's menu to edit all editable fields of a row).
+
+- **When `Id` is queried:** click **Save** (or **Save all** in the toolbar) to update the records directly in Salesforce, or **Apply all** on a row to open Data Import (`Update`) with the modified values.
+- **When `Id` is not queried** (for SObject queries — excluding `AggregateResult`, SOSL, GraphQL aggregates, and Bulk): edits stay local in the result table. Click **Done** to commit changes to the row locally, or **Apply to all** to copy only the modified cell(s) (or a single double-clicked cell) to every visible row while leaving unedited columns untouched (useful for cloning records like `PermissionSetAssignment` across users). Once at least one row is edited, click **Insert New Records** in the toolbar to open Data Import preloaded with the visible rows ready for `Insert` (`Upsert Metadata` for `__mdt`), flushing any open inline edit and honoring active result filters.
+
+For picklist fields, a list of picklist values is displayed with auto-suggestion.
 A single click on a cell copies its value to the clipboard (the cell briefly flashes green to confirm).
 
 
